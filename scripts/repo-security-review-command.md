@@ -93,6 +93,14 @@ Options:
                         greps, or checks-run detail (renamed from --debug,
                         which used to include that). Paste it back for cost
                         analysis.
+  --phase2-model <family>
+                        Model family for Phase 2 (architecture analysis, the
+                        only Deep-tier phase): opus (default), sonnet,
+                        haiku, fable or mythos. Family aliases only — no
+                        versions or exact model IDs. An explicit choice is
+                        never silently substituted: the run aborts if that
+                        family is unavailable. fable and mythos are never
+                        defaults or fallbacks. No effect in --vendor or --pr.
   --threat-model [path] Opt-in threat-modeling interview. Asks four questions
                         (who can reach the system, which adversaries matter,
                         what it trusts, what to protect), writes

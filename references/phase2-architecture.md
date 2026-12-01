@@ -39,7 +39,10 @@ about intent, missing controls, and design decisions holistically. This is
 deliberately the Deep tier, unlike Phase 2a's Standard-tier structural
 extraction — the reasoning here (is this auth model actually sound, does
 this data flow cross a trust boundary unsafely) is the judgment Phase 2a's
-mechanical detection can't substitute for.
+mechanical detection can't substitute for. The default model family is Opus;
+the owner can choose Sonnet, Haiku, Fable or Mythos with `--phase2-model`, in
+which case the analysis depth or willingness may differ — be explicit in `coverage` about anything you did
+not examine rather than implying fuller coverage.
 
 ## Cost Report (only if `--cost` was passed)
 

@@ -85,6 +85,7 @@ Parse these from `$ARGUMENTS` using the format:
 | `--skill-security` | false | Opt-in: run Phase 4b (LLM/AI skill security) on a **mixed repo** (`is_skill_repo: false`) even though Phase 2a detected skill/agent-instruction files (`has_skill_files: true`). Without this flag, a mixed repo never runs Phase 4b by default in the **default report mode** — `has_skill_files: true` alone is a structural signal, not an auto-run trigger, for mixed repos. Redundant (already going to run) on a **pure skill repo** (`is_skill_repo: true`, e.g. this skill's own repo — use `--skip skill-security` to suppress it there instead) and in **Vendor mode** (`--vendor` already auto-runs Phase 4b on `has_skill_files: true` regardless of `is_skill_repo`, since assessing a vendor's AI-tooling risk is the point of that mode — see Vendor Mode below). No effect in PR mode (Phase 4b never runs there). |
 | `--yes` | false | Non-interactive mode. Auto-confirms all user-facing prompts: the `--output` copy confirmation, the Docker runtime gate (`--runtime`, plus its automatic headless-browser line when applicable), the deployment-verification gate (`--verify-deployment`, plus its automatic browser-escalation prompt when applicable), and the pure-skill-repo auto-skip cascade. Path-validation safety checks (rejecting sensitive `--output` destinations) are never bypassed. Use in CI or scripted runs. |
 | `--cost` | false | Write a paste-friendly cost report to `{repo_path}/.security-review/cost-report.md` recording each phase's (and named subphase's) duration and estimated token consumption. Scoped strictly to time/tokens — no file-read tables, coverage, greps, or checks-run detail. Independent of report mode. Renamed from `--debug`. See [Cost Report](#cost-report---cost) below. |
+| `--phase2-model` | `opus` | Choose the model family for Phase 2 (architecture analysis, the only Deep-tier phase): `opus` (default), `sonnet`, `haiku`, `fable` or `mythos`. A family alias, never a version — whichever snapshot the account provides for that family is used and recorded in `run-metadata.json`. An explicit choice is honored exactly: if that family is unavailable (including an alias the session's subagent dispatch does not offer) the run aborts rather than silently substituting another; omit the flag to get the default Opus → Sonnet fallback. `fable` and `mythos` are used **only** when you pick them — never in a default or fallback chain. `haiku` and `fable` print a one-line notice. No effect in `--vendor` or `--pr` mode (no Deep tier there; a one-line notice is printed). Exact model IDs are not accepted. See [Model Configuration](#model-configuration). |
 
 If no repo path is provided and `--repos` is not set, ask the user before proceeding.
 Exception: if `--yes` is set and no repo path is provided, abort with a clear error rather than prompting — interactive input is not available.
@@ -173,17 +174,33 @@ Standard tier:
   2. Haiku family      ← fallback, only if Sonnet family is entirely unavailable
 ```
 
-`claude-fable-5` is never selectable at any position in either tier — its
-post-release guardrails can cause over-cautious refusal on the attack-path
-and injection-vector reasoning Phases 2 and 4b depend on. This is the one
-model-level exclusion the skill still enforces; everything else within a
-family is fair game, whichever snapshot the account currently provides.
+> **`--phase2-model <opus|sonnet|haiku|fable|mythos>` overrides the Deep tier's primary
+> family** for this run (default `opus`). It changes **only** Phase 2 — every
+> Standard-tier phase is untouched. The choice is explicit, so it is not
+> fallback-eligible: if the requested family is entirely unavailable, abort with
+> `❌ --phase2-model {family} is unavailable on this account — pick another
+> family or omit the flag for the default Opus → Sonnet fallback.` Reject any
+> other value (including an exact model ID such as `claude-opus-4-8` or
+> `claude-fable-5`) with `❌ --phase2-model must be one of: opus, sonnet,
+> haiku, fable, mythos. The skill selects model families, not versions.` Exact IDs are not
+> accepted because an interactive session's subagent dispatch exposes only
+> family aliases. Record the requested value in
+> `run-metadata.json → phase2_model_requested`.
+
+`fable` is **never part of any default or fallback chain**, in either tier —
+its post-release guardrails can cause over-cautious refusal on the
+attack-path and injection-vector reasoning Phases 2 and 4b depend on, so the
+skill never reaches for it on its own. The same holds for `mythos`: neither
+family is ever a default or a fallback. The only way either is used is an
+explicit `--phase2-model fable|mythos`, and only for Phase 2; Standard-tier
+phases never use them. Everything else within a family is fair game,
+whichever snapshot the account currently provides.
 
 **If literally nothing in a tier's family (nor its one fallback family) is
 available, abort with a clear error.** Do not substitute a model from a
-different tier (e.g. never fall from Standard to Deep, or vice versa) — the
-only exception is Fable 5, which must never be substituted in regardless of
-what's unavailable.
+different tier (e.g. never fall from Standard to Deep, or vice versa), and
+never substitute Fable or Mythos for an unavailable family — they are used only
+when explicitly requested.
 
 > **Family-only by design — no version pinning anywhere.** The skill never
 > names, targets, or prefers a specific dated snapshot — only a *tier*
@@ -213,7 +230,8 @@ what's unavailable.
 > was used, so a reader can always tell which concrete model produced a given
 > phase's output. The only case that still aborts is the family itself being
 > entirely unavailable (e.g. no `opus`-family model at all) or the only
-> resolvable option being `claude-fable-5`.
+> resolvable option being `claude-fable-5` when it was not requested via
+> `--phase2-model fable`.
 
 #### Thinking Rules (applied to the resolved model)
 
@@ -223,8 +241,10 @@ whether the resolved snapshot turns out to be 4.x or 5-generation.
 | Resolved family | Tier | thinking param (raw API dispatch) | Agent-tool effort (alias dispatch) |
 |---|---|---|---|
 | Opus (any generation) | Deep | `thinking: {type: "adaptive"}` | `"high"` |
-| Sonnet (any generation) | Deep (fallback) / Standard | omit `thinking` param unless the resolved snapshot is Sonnet 5, which also supports `adaptive` | `"medium"` |
-| Haiku (any generation) | Standard (fallback) | omit `thinking` param | `"medium"` |
+| Sonnet (any generation) | Deep (fallback, or `--phase2-model sonnet`) | omit `thinking` param unless the resolved snapshot is Sonnet 5, which also supports `adaptive` | `"high"` |
+| Sonnet (any generation) | Standard | same as above | `"medium"` |
+| Haiku (any generation) | Deep (`--phase2-model haiku`) / Standard (fallback) | omit `thinking` param | `"medium"` |
+| Fable, Mythos (any generation) | Deep (`--phase2-model fable` / `mythos` only) | omit `thinking` param unless the resolved snapshot supports `adaptive`; never pass `disabled` | `"high"` |
 
 > **Never pass `thinking: {type: "disabled"}`** — adaptive-thinking-only Opus
 > snapshots return a 400 for it. Omit the param entirely when thinking is not
@@ -236,6 +256,15 @@ whether the resolved snapshot turns out to be 4.x or 5-generation.
 
 ```
 1. Resolve each tier via probe-by-attempt, one family at a time:
+   - If `--phase2-model` was passed (and this isn't Vendor/PR mode — print a
+     one-line notice and ignore it there), validate it, then request exactly
+     that family for the Deep tier: no fallback family. If `haiku`, print
+     `ℹ️ Phase 2 on Haiku — expect reduced architectural analysis depth.` If
+     `fable`, print `ℹ️ Phase 2 on Fable (explicit choice) — this family can
+     over-refuse on attack-path reasoning; check coverage in the report.` If
+     `mythos`, request the `mythos` alias; if dispatch does not offer it, abort
+     per the explicit-choice rule above. Otherwise continue with the default
+     below.
    - Attempt a minimal agent call requesting the Deep tier's primary family
      (Opus). If it succeeds, that is the resolved Deep model — accept
      whichever concrete snapshot comes back; never target or prefer a
@@ -257,7 +286,8 @@ whether the resolved snapshot turns out to be 4.x or 5-generation.
 
 2. Determine the thinking param / effort for the resolved family (table above).
 
-3. Write run-metadata.json with the resolved IDs and a fallback_notes field.
+3. Write run-metadata.json with the resolved IDs, `phase2_model_requested`
+   (the `--phase2-model` value, or `"default"`), and a fallback_notes field.
    Include fallback_notes whenever a tier's fallback family was used instead
    of its primary family, so the run's model resolution is auditable after
    the fact.
@@ -282,6 +312,7 @@ resolved to on the day of the run.
   "deep_tier_model":   "opus (family alias, resolved via subagent-dispatch)",
   "standard_tier_model": "sonnet (family alias, resolved via subagent-dispatch)",
   "deep_tier_thinking": true,
+  "phase2_model_requested": "default | opus | sonnet | haiku",
   "phase0_model":  "sonnet (only present in multi-repo mode)",
   "phase1_model":  "sonnet",
   "phase2a_model": "sonnet",
@@ -822,6 +853,8 @@ Write every `*_model` field in `run-metadata.json` as that resolved model,
 and set `deep_tier_thinking: false`, `vendor_mode: true`. If both families
 are unavailable, abort with a clear error — do not fall back
 to Deep (the mode's contract is "Standard tier only, never Opus").
+`--phase2-model` is ignored here — there is no Deep tier to override (print a
+one-line notice if it was passed).
 
 **3. Report format.** The orchestrator passes `--vendor` to Phase 6, which
 produces the vendor report (see `references/phase6-report.md` → Vendor Report).
@@ -899,7 +932,8 @@ starts — re-reading source from scratch rather than reasoning from
 conclusions it already reached.
 
 **3. Model tier.** PR Review mode always uses the **resolved Standard tier
-model** — identical constraint and chain-walk behavior to
+model** (`--phase2-model` is ignored — no Deep tier; print a one-line notice
+if passed) — identical constraint and chain-walk behavior to
 [Vendor Mode](#vendor-mode---vendor) §2 (never Deep/Opus; abort rather than
 fall back to Deep if the Standard chain is entirely unavailable). This mode
 is meant to run frequently (every PR, potentially in CI), where the full

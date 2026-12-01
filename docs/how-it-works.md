@@ -356,7 +356,7 @@ flowchart TD
 
 ## Models and cost
 
-The skill resolves model *families* at run time rather than pinning versions. Phase 2 uses the Opus family with adaptive thinking; every other phase uses the Sonnet family, with Haiku as a fallback; vendor and PR modes never use the deep tier. Whatever snapshot the account provides is accepted and recorded in `run-metadata.json`, so a reader can always tell which model produced a result.
+The skill resolves model *families* at run time rather than pinning versions. Phase 2 uses the Opus family with adaptive thinking by default, and `--phase2-model opus|sonnet|haiku|fable|mythos` lets you pick another family for that one phase (Fable and Mythos are never defaults or fallbacks, only used when chosen); every other phase uses the Sonnet family, with Haiku as a fallback; vendor and PR modes never use the deep tier. An explicit `--phase2-model` choice is honored exactly. It never silently falls back to a different family, because a quiet substitution would change what the report means. Whatever snapshot the account provides is accepted and recorded in `run-metadata.json`, so a reader can always tell which model produced a result.
 
 Cost is dominated by validation and code analysis, which read the most code, not by the single deep-tier stage. `--cost` writes a report of duration and estimated tokens for every phase and named subphase so you can see this for your own repositories rather than rely on a rule of thumb.
 
