@@ -6,7 +6,7 @@ Built primarily for **pre-release reviews and periodic security audits** — the
 
 Works on a single repo or across multiple microservices, has a dedicated mode for auditing third-party/open-source tools before adopting them, and a fast diff-scoped mode for reviewing a single pull request without scanning the whole repo first.
 
-> Full specification: [SKILL.md](SKILL.md).
+> Full specification: [SKILL.md](SKILL.md). For a detailed walkthrough of the design, see [docs/how-it-works.md](docs/how-it-works.md).
 
 ---
 
