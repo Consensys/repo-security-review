@@ -19,18 +19,124 @@ try_install() {
   fi
 }
 
+# ── Pinned versions ──────────────────────────────────────────────────────────
+# Everything this script installs ITSELF (go install, pip, release downloads) is
+# pinned to a reviewed version, and release downloads are verified against the
+# SHA-256 values embedded below — nothing trusts a checksum fetched at run time.
+# Package managers (brew/apt/yum) install their own latest version and verify
+# their own packages. To bump a tool: change its version AND its hashes together.
+GITLEAKS_VERSION="8.30.1"
+OSV_SCANNER_VERSION="2.7.1"
+GRYPE_VERSION="0.122.1"
+JQ_VERSION="1.8.2"
+SEMGREP_VERSION="1.188.0"
+PIP_AUDIT_VERSION="2.10.1"
+POETRY_VERSION="2.5.3"
+
+# Where release-binary downloads are installed (no sudo needed).
+INSTALL_DIR="${INSTALL_DIR:-$HOME/.local/bin}"
+
+detect_platform() {
+  case "$(uname -s)" in
+    Darwin) PLAT_OS="darwin" ;;
+    Linux)  PLAT_OS="linux" ;;
+    *) echo "  ⚠️  Unsupported OS for release downloads: $(uname -s)"; return 1 ;;
+  esac
+  case "$(uname -m)" in
+    x86_64|amd64)  PLAT_ARCH="amd64" ;;
+    arm64|aarch64) PLAT_ARCH="arm64" ;;
+    *) echo "  ⚠️  Unsupported CPU for release downloads: $(uname -m)"; return 1 ;;
+  esac
+}
+
+sha256_of() {
+  if command -v shasum &>/dev/null; then shasum -a 256 "$1" | cut -d' ' -f1
+  else sha256sum "$1" | cut -d' ' -f1; fi
+}
+
+# Remove a mktemp -d directory we created (never anything else).
+cleanup_tmp() {
+  if [ -n "$1" ] && [ -d "$1" ]; then
+    rm -r -- "$1"
+  fi
+  return 0
+}
+
+# Expected SHA-256 of each pinned release artifact, keyed "<tool>-<os>-<arch>".
+expected_sha256() {
+  case "$1" in
+    gitleaks-darwin-amd64)    echo "dfe101a4db2255fc85120ac7f3d25e4342c3c20cf749f2c20a18081af1952709" ;;
+    gitleaks-darwin-arm64)    echo "b40ab0ae55c505963e365f271a8d3846efbc170aa17f2607f13df610a9aeb6a5" ;;
+    gitleaks-linux-amd64)     echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb" ;;
+    gitleaks-linux-arm64)     echo "e4a487ee7ccd7d3a7f7ec08657610aa3606637dab924210b3aee62570fb4b080" ;;
+    osv-scanner-darwin-amd64) echo "b8420d5485ba792626315f1bf9a5a2046e971d38eea75bf9090c38852dbc3b1b" ;;
+    osv-scanner-darwin-arm64) echo "b22c02877a811c8f78956e8643efa554932b7378f590d13f8e97d4e9448a29f3" ;;
+    osv-scanner-linux-amd64)  echo "fb7dab19a8bd9bbe5c3189f09d4b7ee1820c9553a23bac202648a56efd2f6ee8" ;;
+    osv-scanner-linux-arm64)  echo "983d22fbad9724514e3fcc6acc83b5fa64c5ffa6b0d9f510028f22c1b223ff81" ;;
+    grype-darwin-amd64)       echo "8063aef11b52e6da342068aa6980e92f40b28849eff990c8375a0a8e6b6dfbc5" ;;
+    grype-darwin-arm64)       echo "8bbb3c01695d1e954875cf9f7403c5d3cdb652caf763867955fad520e3cd6c00" ;;
+    grype-linux-amd64)        echo "f1ba7e2917ee1395618de20a98da0aa7c0fb1788927797651047c50502a37538" ;;
+    grype-linux-arm64)        echo "819e5be3d9516432fedb7b6b56df7306c3a16607606dfc05826eefbb00e471da" ;;
+    jq-darwin-amd64)          echo "e94b266e3c26690550006abe63152b782280f4e14374accdf04cbde844f00bc0" ;;
+    jq-darwin-arm64)          echo "2d75340ba57a4b4b4c8708a21c2dc8e958a48aaa8bba13b27f77f6e4c0eca07e" ;;
+    jq-linux-amd64)           echo "b1c22172dd303f3be49e935aa56aa48a8b7a46e0bc838b4997d3bb451495870f" ;;
+    jq-linux-arm64)           echo "8b85c817833814ddca00a144c33705546355afccf0cf39b188f3cdb48b852309" ;;
+    *) return 1 ;;
+  esac
+}
+
+# download_verified <url> <tool> <dest-file>: fetch, then refuse to proceed unless
+# the SHA-256 matches the pinned value for this platform.
+download_verified() {
+  local url=$1 tool=$2 dest=$3 want got
+  want=$(expected_sha256 "${tool}-${PLAT_OS}-${PLAT_ARCH}") || {
+    echo "  ⚠️  No pinned checksum for ${tool} on ${PLAT_OS}/${PLAT_ARCH}"; return 1; }
+  curl -sSfL --max-time 300 "$url" -o "$dest" || { echo "  ⚠️  Download failed: $url"; return 1; }
+  got=$(sha256_of "$dest")
+  if [ "$got" != "$want" ]; then
+    echo "  ❌ Checksum mismatch for ${tool} — refusing to install (expected $want, got $got)"
+    rm -f "$dest"
+    return 1
+  fi
+}
+
+# Install an already-verified binary into $INSTALL_DIR.
+place_binary() {
+  mkdir -p "$INSTALL_DIR" && install -m 0755 "$1" "$INSTALL_DIR/$2" || return 1
+  case ":$PATH:" in *":$INSTALL_DIR:"*) ;; *)
+    echo "  ℹ️  $2 installed to $INSTALL_DIR — add it to your PATH" ;; esac
+}
+
+# release_install <tool> <url> <archive|binary> <binary-name>
+release_install() {
+  local tool=$1 url=$2 kind=$3 inner=$4 tmp rc=0
+  detect_platform || return 1
+  tmp=$(mktemp -d) || return 1
+  if [ "$kind" = "archive" ]; then
+    download_verified "$url" "$tool" "$tmp/pkg.tar.gz" \
+      && tar -xzf "$tmp/pkg.tar.gz" -C "$tmp" "$inner" \
+      && place_binary "$tmp/$inner" "$inner" || rc=1
+  else
+    download_verified "$url" "$tool" "$tmp/$inner" \
+      && place_binary "$tmp/$inner" "$inner" || rc=1
+  fi
+  cleanup_tmp "$tmp"
+  return $rc
+}
+
 install_gitleaks() {
   echo "Installing gitleaks..."
   if command -v brew &>/dev/null; then
     brew install gitleaks
   elif command -v go &>/dev/null; then
-    go install github.com/gitleaks/gitleaks/v8@latest
+    # go.mod at this tag still declares the old module path, so `go install` needs it
+    go install "github.com/zricethezav/gitleaks/v8@v${GITLEAKS_VERSION}"
   else
-    LATEST=$(curl -s https://api.github.com/repos/gitleaks/gitleaks/releases/latest | grep tag_name | cut -d'"' -f4)
-    OS_LOWER=$(uname -s | tr '[:upper:]' '[:lower:]')
-    ARCH=$(uname -m | sed 's/x86_64/x64/' | sed 's/aarch64/arm64/')
-    curl -sSL "https://github.com/gitleaks/gitleaks/releases/download/${LATEST}/gitleaks_${LATEST#v}_${OS_LOWER}_${ARCH}.tar.gz" \
-      | tar xz -C /usr/local/bin gitleaks
+    detect_platform || return 1
+    local arch=$PLAT_ARCH; [ "$arch" = "amd64" ] && arch="x64"
+    release_install gitleaks \
+      "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_${PLAT_OS}_${arch}.tar.gz" \
+      archive gitleaks
   fi
 }
 
@@ -39,17 +145,19 @@ install_osv_scanner() {
   if command -v brew &>/dev/null; then
     brew install osv-scanner
   elif command -v go &>/dev/null; then
-    go install github.com/google/osv-scanner/cmd/osv-scanner@latest
+    go install "github.com/google/osv-scanner/v2/cmd/osv-scanner@v${OSV_SCANNER_VERSION}"
   else
-    echo "Please install osv-scanner manually: https://google.github.io/osv-scanner/installation/"
-    return 1
+    detect_platform || return 1
+    release_install osv-scanner \
+      "https://github.com/google/osv-scanner/releases/download/v${OSV_SCANNER_VERSION}/osv-scanner_${PLAT_OS}_${PLAT_ARCH}" \
+      binary osv-scanner
   fi
 }
 
 install_semgrep() {
   echo "Installing semgrep..."
   if command -v pip3 &>/dev/null; then
-    pip3 install semgrep --break-system-packages 2>/dev/null || pip3 install semgrep
+    pip3 install "semgrep==${SEMGREP_VERSION}" --break-system-packages 2>/dev/null || pip3 install "semgrep==${SEMGREP_VERSION}"
   elif command -v brew &>/dev/null; then
     brew install semgrep
   else
@@ -61,7 +169,7 @@ install_semgrep() {
 install_pip_audit() {
   echo "Installing pip-audit (Python CVE scanning)..."
   if command -v pip3 &>/dev/null; then
-    pip3 install pip-audit --break-system-packages 2>/dev/null || pip3 install pip-audit
+    pip3 install "pip-audit==${PIP_AUDIT_VERSION}" --break-system-packages 2>/dev/null || pip3 install "pip-audit==${PIP_AUDIT_VERSION}"
   else
     echo "Please install pip-audit manually: pip3 install pip-audit"
     return 1
@@ -77,16 +185,11 @@ install_jq() {
   elif command -v yum &>/dev/null; then
     sudo yum install -y jq
   else
-    LATEST=$(curl -s https://api.github.com/repos/jqlang/jq/releases/latest \
-      | grep '"tag_name"' | cut -d'"' -f4)
-    OS_RAW=$(uname -s | tr '[:upper:]' '[:lower:]' | sed 's/darwin/macos/')
-    ARCH=$(uname -m | sed 's/x86_64/amd64/' | sed 's/aarch64/arm64/')
-    DEST="$HOME/.local/bin"
-    mkdir -p "$DEST"
-    curl -sSL \
-      "https://github.com/jqlang/jq/releases/download/${LATEST}/jq-${OS_RAW}-${ARCH}" \
-      -o "$DEST/jq" && chmod +x "$DEST/jq"
-    echo "  ℹ️  jq installed to $DEST — ensure $DEST is in your PATH"
+    detect_platform || return 1
+    local os=$PLAT_OS; [ "$os" = "darwin" ] && os="macos"
+    release_install jq \
+      "https://github.com/jqlang/jq/releases/download/jq-${JQ_VERSION}/jq-${os}-${PLAT_ARCH}" \
+      binary jq
   fi
 }
 
@@ -95,11 +198,12 @@ install_grype() {
   if command -v brew &>/dev/null; then
     brew install grype
   elif command -v go &>/dev/null; then
-    go install github.com/anchore/grype/cmd/grype@latest
+    go install "github.com/anchore/grype/cmd/grype@v${GRYPE_VERSION}"
   else
-    curl -sSfL https://raw.githubusercontent.com/anchore/grype/main/install.sh \
-      | sh -s -- -b "$HOME/.local/bin"
-    echo "  ℹ️  grype installed to $HOME/.local/bin — ensure it is in your PATH"
+    detect_platform || return 1
+    release_install grype \
+      "https://github.com/anchore/grype/releases/download/v${GRYPE_VERSION}/grype_${GRYPE_VERSION}_${PLAT_OS}_${PLAT_ARCH}.tar.gz" \
+      archive grype
   fi
 }
 
@@ -108,10 +212,10 @@ install_poetry() {
   if command -v brew &>/dev/null; then
     brew install poetry
   elif command -v pip3 &>/dev/null; then
-    pip3 install poetry --break-system-packages 2>/dev/null || pip3 install poetry
+    pip3 install "poetry==${POETRY_VERSION}" --break-system-packages 2>/dev/null || pip3 install "poetry==${POETRY_VERSION}"
   else
-    curl -sSL https://install.python-poetry.org | python3 -
-    echo "  ℹ️  poetry installed — ensure ~/.local/bin is in your PATH"
+    echo "Please install poetry manually: https://python-poetry.org/docs/#installation"
+    return 1
   fi
 }
 
@@ -166,6 +270,8 @@ else
 fi
 
 # Semgrep rule cache — download registry packs so scans don't depend on registry availability
+# NOTE: rule packs are fetched live from the Semgrep registry and are NOT pinned or
+# checksum-verified (the registry serves them dynamically).
 # Packs are stored at $HOME/.config/repo-security-review/semgrep/<name>.yaml
 # Phase 4 prefers these local files; falls back to the registry if a file is absent.
 echo ""

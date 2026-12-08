@@ -12,20 +12,40 @@ Works on a single repo or across multiple microservices, has a dedicated mode fo
 
 ## Installation
 
+**Requirements:** [Claude Code](https://claude.com/claude-code), `git`, `bash` (macOS or Linux; on Windows use WSL), and `python3`/`pip3`. `npm` is used for `npm audit` on Node repos when present.
+
 Skills live under `~/.claude/skills/`. Clone the repo there so updates are a `git pull` away:
 
 ```bash
 mkdir -p ~/.claude/skills
-git clone https://github.com/<your-org>/repo-security-review ~/.claude/skills/repo-security-review
+git clone https://github.com/Consensys/repo-security-review ~/.claude/skills/repo-security-review
 ```
 
-Install the external scanners the phases use (`gitleaks`, `osv-scanner`, `semgrep`, `jq`, `curl` for `--verify-deployment`, and optionally `docker` for `--runtime` — `playwright`+Chromium is also optional and used automatically by `--runtime`/`--verify-deployment` when a check needs a browser, no separate flag):
+Install the external scanners the phases use (`gitleaks`, `osv-scanner`, `semgrep`, `jq`, `curl` for `--verify-deployment`, and optionally `docker` for `--runtime`):
 
 ```bash
 bash ~/.claude/skills/repo-security-review/scripts/setup.sh
 ```
 
-The script installs the scanners it can via `brew`, `go`, `pip3` or a release download (also the optional `pip-audit`, `grype` and `poetry` for Python/Java repos). `docker` and `playwright`+Chromium are check-only — it reports whether they're present but never installs them. A missing tool just degrades the matching phase; a failing phase never aborts the pipeline. To update later: `cd ~/.claude/skills/repo-security-review && git pull`.
+The script installs the scanners it can via `brew`, `go`, `pip3` or a release download (also the optional `pip-audit`, `grype` and `poetry` for Python/Java repos). On Debian/Ubuntu it uses `sudo apt-get` for `jq`. Anything the script installs itself is pinned to a reviewed version (`go install`, `pip3`) and release downloads (`gitleaks`, `osv-scanner`, `grype`, `jq`) are checked against SHA-256 values stored in the script and installed to `~/.local/bin`, so a tampered download is refused. `brew`/`apt`/`yum` install their own latest versions. Semgrep rule packs are fetched from the Semgrep registry unpinned. `docker` and `playwright`+Chromium are check-only — it reports whether they're present but never installs them. A missing tool just degrades the matching phase; a failing phase never aborts the pipeline.
+
+**Optional browser checks.** XSS/CSRF/clickjacking verification (`--runtime`) and the browser recheck for `--verify-deployment` use headless Chromium automatically, no separate flag. To enable it:
+
+```bash
+pip3 install playwright --break-system-packages && playwright install chromium
+```
+
+**Verify the install.** Start a new Claude Code session and run:
+
+```text
+/repo-security-review --help
+```
+
+**Update.** `cd ~/.claude/skills/repo-security-review && git pull`, then re-run `setup.sh` in case new tools were added.
+
+**CI.** `--pr` mode works in CI (see the sample command below). The job needs the Claude Code CLI installed and `ANTHROPIC_API_KEY` set in its environment.
+
+**Alternative.** `scripts/repo-security-review-command.md` can be saved as `.claude/commands/repo-security-review.md` in a project to use it as a slash command instead. It still needs the rest of this directory (`references/`) reachable from that project.
 
 ---
 
