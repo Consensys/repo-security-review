@@ -40,7 +40,7 @@ reasoning/conversation, not avoiding their JSON). You receive:
   per finding type, not by a separate flag — see Runtime Value Assessment
 - The `--poc` flag (if set) — controls only whether the constructed exploit
   is persisted to `pocs/`; see below
-- The `--verify-deployment <url>` flag (if set) and the `--yes` flag (whether
+- The `verify_deployment_url` (from `--context`, if any) and the `--yes` flag (whether
   it auto-confirms the deployment-verification gate) — see Step 0.4. The
   browser escalation there is likewise automatic (no separate flag) — it
   fires whenever the plain HTTP check is inconclusive, gated only by its own
@@ -76,14 +76,14 @@ reasoning/conversation, not avoiding their JSON). You receive:
 > `poc_generated: false` / `poc_file: null` on every finding, and do not
 > produce `phase5-pocs.json` / `pr-pocs.json` at all. **Step 0.4 (Verify
 > Deployment) and Step 5 (Boundary Gate) never run in PR mode** — per
-> `SKILL.md`, `--verify-deployment` has no effect there ("no Phase 5
-> boundary-gate/threat-model concept in that mode"); `deployment-verification.json`
+> `SKILL.md`, a `--context` deployment URL has no effect there ("no Phase 5
+> boundary-gate concept in that mode"); `deployment-verification.json`
 > is never produced, so `BOUNDARY_NOT_CROSSED` cannot occur as a PR-mode
 > verdict and Axis 2 (`auth_required_to_reach`) is never eligible either — a
 > PR review has no live deployment to check against. **Part 4 (Contextual
 > Severity Calibration) still runs**, scoped to Axis 1 only: when
-> `--threat-model <path>` loaded a model, `threat-model.json` exists exactly as in
-> full-scan mode, and Axis 1's `deployment_target` softener applies to any
+> `--context <path>` loaded a file, `context.json` exists exactly as in
+> full-scan mode (only its `exposure` is used here), and Axis 1's `deployment_target` softener applies to any
 > `pr-validated.json` finding with `data_flow.entrypoint` set, same
 > eligibility rule as the full-scan pipeline. Write `contextual_severity`/
 > `severity_adjustment` per finding as usual.
@@ -209,12 +209,14 @@ loop.
 
 ---
 
-## Step 0.4: Verify Deployment (only if `--verify-deployment <url>` was passed)
+## Step 0.4: Verify Deployment (only if a verification URL was supplied)
 
 **Run this once, before Step 0.5, before the per-finding loop begins.** Skip
-entirely if `--verify-deployment` was not passed — proceed straight to Step
-0.5 with no `deployment-verification.json` (Step 5's Boundary Gate then never
-fires, same as today's behavior with no threat model at all).
+entirely if the orchestrator passed no `verify_deployment_url` (no `--context`
+deployment URL, or exposure is `local`) — proceed straight
+to Step 0.5 with no `deployment-verification.json`. Step 5's Boundary Gate then
+fires only on an owner-declared authenticated deployment (see Step 5), exactly
+as it never fires with no context at all.
 
 See `SKILL.md` → Verify Deployment for the full flag rationale, the exact
 confirmation-gate wording, the classification rules, and the
@@ -224,7 +226,7 @@ recipe.
 1. **Confirmation gate first.** If `--yes` is not set, print the
    confirmation prompt from `SKILL.md` → Verify Deployment and wait for
    explicit approval before sending anything. If declined, write nothing and
-   proceed to Step 0.5 as if `--verify-deployment` had not been passed. If
+   proceed to Step 0.5 as if no deployment URL had been given. If
    `--yes` is set, print the one-line auto-confirm notice and proceed
    directly — identical rationale to the Part 3 Docker gate below.
 
@@ -607,9 +609,14 @@ paths. Note which paths are unprotected.
 
 ### Step 5: Boundary Gate
 
-**Only run this step when `deployment-verification.json` exists (Step 0.4)
-AND its `classification` is `"gated"`.** Otherwise skip directly to the
-Validation Decision.
+**Only run this step when the deployment is known to be authentication-gated:
+either `deployment-verification.json` exists (Step 0.4) AND its `classification`
+is `"gated"` (a live observation), or — only when no live check ran — the owner
+declared `exposure: "public_authenticated"` in `context.json` and Part 4 Step 1's
+owner-declared conditions hold (Phase 2 found protected routes and did not drop
+the claim).** Otherwise skip directly to the Validation Decision. When the gate
+fires on an owner-declared deployment, record `"boundary_gate": {"source":
+"owner_declared"}` on the finding so the report can say so.
 
 This gate checks whether the finding's entry point crosses an intended
 security boundary (i.e. is reachable by an unauthenticated actor). A vulnerability
@@ -618,9 +625,11 @@ unauthenticated actors — it may still be a privilege-escalation or post-auth f
 but it should not be reported as a pre-auth issue.
 
 ```
-1. Load deployment-verification.json (written by Step 0.4):
+1. Determine whether the deployment is authentication-gated:
      effective_auth_required = (deployment-verification.json exists
-                                 AND classification == "gated")
+                                 AND classification == "gated")        # live
+                               OR (no deployment-verification.json
+                                   AND AUTH_SOURCE == "owner_declared")  # Part 4 Step 1
    If effective_auth_required is false: SKIP this step entirely.
 
 2. Read phase2-architecture.json → auth_coverage.
@@ -1441,16 +1450,17 @@ the user can act on — include the actual Docker error in `runtime_notes`.
 
 ---
 
-## Part 4: Contextual Severity Calibration (only if `threat-model.json` or `deployment-verification.json` exists)
+## Part 4: Contextual Severity Calibration (only if `context.json` or `deployment-verification.json` exists)
 
-Skip this section entirely if **neither** `{repo_path}/.security-review/threat-model.json`
+Skip this section entirely if **neither** `{repo_path}/.security-review/context.json`
 nor `{repo_path}/.security-review/deployment-verification.json` exists. When
 both are absent, Phase 5 emits `severity` as it always has and no calibration
 columns appear anywhere.
 
-The two axes below now have **independent** sources — `threat-model.json`
-for Axis 1 (`deployment_target`), `deployment-verification.json` (written by
-Step 0.4) for Axis 2 (`auth_required_to_reach`). Either file existing alone is
+The two axes below have **independent** sources — `context.json` (the
+owner's `exposure` answer) for Axis 1 (`deployment_target`), and for Axis 2
+(`auth_required_to_reach`) the live `deployment-verification.json` (written by
+Step 0.4) or, failing that, an owner-declared authenticated deployment. Either file existing alone is
 enough to enter this section; each axis simply applies its own strict default
 when its source file is absent.
 
@@ -1470,20 +1480,30 @@ Read each axis from its own source, independently. Neither file's absence
 blocks the other's axis from applying.
 
 ```bash
-TM={repo_path}/.security-review/threat-model.json
+CTX={repo_path}/.security-review/context.json
 DV={repo_path}/.security-review/deployment-verification.json
+P2={repo_path}/.security-review/phase2-architecture.json
 
-# Axis 1 source: threat-model.json (the owner's Reach answer). Phase 2 writes
+# Axis 1 source: context.json (the owner's exposure answer). Phase 2 writes
 # drift_overrides.deployment_target ("public") when it finds concrete evidence
-# contradicting a declared "local" — see phase2-architecture.md → Threat Model
-# Block and Drift Check. The override wins: the less-safe reading applies.
+# contradicting a declared "local" — see phase2-architecture.md → Context and
+# Drift Check. The override wins: the less-safe reading applies.
 DEPLOY="public"
-[ -f "$TM" ] && DEPLOY=$(jq -r '.drift_overrides.deployment_target // .deployment_target' "$TM")
+[ -f "$CTX" ] && DEPLOY=$(jq -r '.drift_overrides.deployment_target // .deployment_target' "$CTX")
 
-# Axis 2 source: deployment-verification.json (Step 0.4) — not threat-model.json.
-AUTH="false"
-if [ -f "$DV" ] && [ "$(jq -r '.classification' "$DV")" = "gated" ]; then
-  AUTH="true"
+# Axis 2 source: a live gated result ALWAYS wins. Only when no live check ran,
+# fall back to an owner-declared authenticated deployment — and only if the
+# code backs it up (Phase 2 saw protected routes) and Phase 2 did not drop it.
+AUTH="false"; AUTH_SOURCE="none"
+if [ -f "$DV" ]; then
+  [ "$(jq -r '.classification' "$DV")" = "gated" ] && { AUTH="true"; AUTH_SOURCE="live"; }
+elif [ -f "$CTX" ] \
+  && [ "$(jq -r '.exposure' "$CTX")" = "public_authenticated" ] \
+  && [ "$(jq -r '.drift_overrides.auth_declared == false' "$CTX")" != "true" ] \
+  && [ -f "$P2" ] \
+  && [ "$(jq -r '.auth_coverage.coverage_confidence // "none"' "$P2")" != "none" ] \
+  && [ "$(jq -r '(.auth_coverage.protected_patterns // []) | length' "$P2")" -gt 0 ]; then
+  AUTH="true"; AUTH_SOURCE="owner_declared"
 fi
 # data_sensitivity is always "pii" — hardcoded, not read from either file
 ```
@@ -1502,7 +1522,7 @@ Floor: nothing drops below `LOW`. Ceiling: never above `cvss_base_severity`.
 entry point)
 
 **This axis is not a blanket discount either — same principle as Axis 2
-below, and it applies even when `--verify-deployment` was never used.**
+below, and it applies even when no deployment URL was ever given.**
 `deployment_target: local` asserts nobody remote can reach this tool at all
 — that only changes severity for a finding that's reached *through* the
 deployment in the first place. The shared signal for both axes is
@@ -1614,15 +1634,17 @@ When calibration is active, the summary gains:
   "calibrated": true,
   "downgraded_count": 0,
   "drift_overrides_active": [],
-  "deployment_verification_classification": "gated"
+  "deployment_verification_classification": "gated",
+  "auth_gate_source": "live | owner_declared | none"
 }
 ```
 
-`drift_overrides_active` lists any active `threat-model.json` drift
-overrides (currently always empty in practice — `deployment_target` has no
-active drift check; see phase2-architecture.md). `deployment_verification_classification`
+`drift_overrides_active` lists any active `context.json` drift overrides
+(`deployment_target` and/or `auth_declared`; see phase2-architecture.md).
+`auth_gate_source` records where Axis 2's authenticated-deployment assumption
+came from. `deployment_verification_classification`
 mirrors `deployment-verification.json → classification` when that file
-exists (omit the field entirely if `--verify-deployment` was not used).
+exists (omit the field entirely if no deployment URL was used).
 
 When calibration is not active (neither file exists), `calibrated: false`
 and the other fields are absent.

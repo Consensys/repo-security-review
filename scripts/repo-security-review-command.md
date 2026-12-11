@@ -55,8 +55,8 @@ Options:
                         (<base> alone means <base>...HEAD). Pins to the
                         Standard tier, writes pr-report.md and pr-*.json.
                         Mutually exclusive with --repos and --vendor. No
-                        effect from --poc, --runtime or --verify-deployment;
-                        --threat-model <path> applies (Axis 1 only). Needs the base
+                        effect from --poc or --runtime;
+                        --context <path> applies (exposure only). Needs the base
                         branch's history locally.
   --poc                 Opt-in: persist the constructed exploit for each
                         finding Phase 5 confirms as a durable script under
@@ -78,7 +78,7 @@ Options:
                         discarded after use unless --poc is also set.
   --yes                 Non-interactive / CI mode. Auto-confirms all prompts:
                         the --output copy gate, the Docker runtime gate, the
-                        deployment-verification gate (--verify-deployment),
+                        deployment-verification gate (the live check from --context),
                         and the pure-skill-repo auto-skip cascade.
                         Path-validation safety checks (sensitive --output
                         destinations) are never bypassed. Requires a repo
@@ -101,49 +101,43 @@ Options:
                         never silently substituted: the run aborts if that
                         family is unavailable. fable and mythos are never
                         defaults or fallbacks. No effect in --vendor or --pr.
-  --threat-model [path] Opt-in threat-modeling interview. Asks four questions
-                        (who can reach the system, which adversaries matter,
-                        what it trusts, what to protect), writes
-                        <repo>/.security-review/threat-model.json with your
-                        answers, and has Phase 6 write threat-model.md: system
-                        overview, a Mermaid diagram of components, entry
-                        points and trust boundaries, adversaries, assets and
-                        threat paths linked to findings. The Reach answer also
-                        calibrates severity: "only this machine" softens by -2
-                        tiers for findings with a network entry point; any
-                        other answer keeps the pessimistic default (public),
-                        and a "local" claim is overridden if the code shows the
-                        service is published. Adversaries/Trust/Assets only
-                        steer the analysis, never lower severity.
-                        --threat-model <path> reloads a saved threat-model.md
-                        or .json without asking (required with --yes; the only
-                        form that applies in --pr mode). Replaces --local.
-                        data_sensitivity stays hardcoded to "pii". README is
-                        always read by Phase 2a, regardless of this flag.
-  --verify-deployment <url>
-                        Opt-in: send one live, passive HTTP GET to a real
-                        deployment URL so Phase 5 derives auth_required_to_reach
-                        from an actual observation (login/SSO redirect, 401/403,
-                        WAF challenge) instead of a declared claim. Runs inside
-                        Phase 5 (Step 0.4), gated behind an explicit
-                        confirmation prompt before anything is sent (--yes
-                        auto-confirms, same as the --runtime Docker gate).
-                        If the HTTP-only check is inconclusive, automatically
-                        escalates to a headless Chromium (Playwright) recheck
-                        (no separate flag) — its own confirmation prompt
-                        first. Requires playwright + Chromium for that
-                        escalation (not auto-installed by setup.sh; falls
-                        back to the HTTP-only result if unavailable).
-                        Also runs a few cheap TLS/security-header posture
-                        checks (HSTS/CSP/cookie flags, negotiated TLS
-                        version+cipher, weak-protocol acceptance) written to
-                        the same file under security_posture — corroborates
-                        matching Phase 4 cookie-flag/weak-crypto findings,
-                        not a Qualys-style grading pass.
-                        Writes <repo>/.security-review/deployment-verification.json.
+  --context [path]      Opt-in deployment context the code cannot reveal.
+                        Asks three questions: where the app will be reachable
+                        (localhost only / public / public but authenticated),
+                        whether a deployed instance exists (its URL triggers
+                        one live check — see below — behind a confirmation
+                        gate), and any design documents to
+                        attach (an ADR or your team's threat model — read as
+                        context, never as proof). Localhost-only softens
+                        severity by -2 tiers for findings with a network entry
+                        point; public-but-authenticated enables the boundary
+                        gate only if no live check ran and the code shows
+                        protected routes; a claim the code contradicts is
+                        overridden. --context <path> loads a saved
+                        context.json without asking (required with --yes; in
+                        --pr mode only the exposure applies). Writes
+                        <repo>/.security-review/context.json. Replaces
+                        --local. data_sensitivity stays hardcoded to "pii".
+                        README is always read by Phase 2a regardless.
+                        Live deployment check (from the deployed URL): one
+                        passive HTTP GET so Phase 5 derives
+                        auth_required_to_reach from an actual observation
+                        (login/SSO redirect, 401/403, WAF challenge) instead
+                        of a declared claim. Runs inside Phase 5 (Step 0.4),
+                        gated behind an explicit confirmation prompt before
+                        anything is sent (--yes auto-confirms, same as the
+                        --runtime Docker gate). If inconclusive, it escalates
+                        to a headless Chromium (Playwright) recheck (its own
+                        confirmation prompt first; falls back to the
+                        HTTP-only result if Playwright is unavailable). Also
+                        runs cheap TLS/security-header posture checks
+                        (HSTS/CSP/cookie flags, negotiated TLS version+cipher,
+                        weak-protocol acceptance) under security_posture —
+                        not a Qualys-style grading pass. Writes
+                        <repo>/.security-review/deployment-verification.json.
                         No effect in --pr mode or when validation is skipped.
-                        Example:
-                        --verify-deployment https://app.example.com
+                        --verify-deployment no longer exists; passing it
+                        aborts with a pointer to --context.
   --skill-security      Opt-in: run Phase 4b (LLM/AI skill security) on a
                         mixed repo that also contains a SKILL.md or
                         .claude/commands/. Without this flag, a mixed repo
@@ -250,14 +244,11 @@ Examples:
   # Skip arch (you already reviewed it) — deps + OWASP only
   /repo-security-review ~/repos/my-service --skip architecture,secrets
 
-  # Threat-model interview: writes threat-model.md (with diagram), calibrates severity
-  /repo-security-review ~/repos/my-service --threat-model
+  # Provide deployment context (asked interactively), calibrate severity
+  /repo-security-review ~/repos/my-service --context
 
-  # Reuse a saved threat model without prompts
-  /repo-security-review ~/repos/my-service --threat-model docs/threat-model.md --yes
-
-  # Full review, verifying the live deployment is actually auth-gated
-  /repo-security-review ~/repos/my-service --verify-deployment https://my-service.example.com
+  # Reuse a saved context file without prompts
+  /repo-security-review ~/repos/my-service --context .security-context.json --yes
 
   # Multi-repo: review three microservices and get a system-level report
   /repo-security-review --repos ~/svcs/auth,~/svcs/gateway,~/svcs/users --output ~/reports/my-system
@@ -303,19 +294,22 @@ Parse `$ARGUMENTS` for:
   have named subphases). No file-read tables, coverage, greps, or
   checks-run detail — renamed from `--debug`, which used to include that.
   See SKILL.md → Cost Report for the format.
-- `--threat-model [path]` → opt-in: without a path, the orchestrator interviews
-  the owner once (AskUserQuestion: Reach, Adversaries, Trust, Assets), writes
-  `threat-model.json` to the working directory, and Phase 6 writes
-  `threat-model.md` with a Mermaid diagram. Only Reach calibrates severity
-  (`deployment_target: "local"` iff the sole answer is "only this machine";
-  anything else is `"public"`); Phase 2 overrides a `local` claim to `public`
-  when it finds concrete evidence the service is published. With a path, loads
-  a saved model instead of asking. `--yes` requires the path form; `--pr`
-  accepts only the path form. Replaces `--local`. `data_sensitivity` is
-  hardcoded to `"pii"`. README.md is always read by Phase 2a, regardless of
-  this flag. When unset, the skill behaves exactly as before.
-- `--verify-deployment <url>` → opt-in: Phase 5 (Step 0.4) sends one live,
-  passive HTTP GET to `<url>`, gated behind an explicit confirmation prompt
+- `--context [path]` → opt-in: without a path, the orchestrator asks three
+  questions once (AskUserQuestion: exposure, deployed URL, design documents),
+  writes `context.json` to the working directory. `local` exposure sets
+  `deployment_target: "local"` (−2 tiers, network-entry findings only);
+  `public_authenticated` enables the Phase 5 boundary gate only if no live
+  check ran and Phase 2 finds protected routes; Phase 2 overrides either claim
+  the code contradicts. The deployed URL triggers the live check described
+  below, behind a confirmation prompt. Attached documents are read by
+  Phase 2 as context, never as evidence. With a path, loads a saved file
+  instead. `--yes` requires the path form; `--pr` accepts only the path form
+  (exposure only). Replaces `--local`. `data_sensitivity` is hardcoded to
+  `"pii"`. README.md is always read by Phase 2a regardless. When unset, the
+  skill behaves exactly as before.
+- Deployment check (the `--context` deployed URL; the old `--verify-deployment`
+  flag now aborts with a pointer here): Phase 5 (Step 0.4) sends one live,
+  passive HTTP GET to the URL, gated behind an explicit confirmation prompt
   (auto-confirmed by `--yes`, same as the Docker runtime gate). Classifies
   the result as `gated` / `waf_present` / `not_gated` / `inconclusive` and
   writes `deployment-verification.json`. `auth_required_to_reach` for
@@ -419,7 +413,7 @@ which semgrep     && semgrep --version || echo "⚠️  semgrep not found (Phase
 [ "$RUNTIME" = true ] && \
   { which docker && docker --version   || echo "⚠️  docker not found (runtime validation disabled)"; }
 [ -n "$VERIFY_DEPLOYMENT_URL" ] && \
-  { which curl && curl --version | head -1 || echo "⚠️  curl not found (--verify-deployment disabled)"; }
+  { which curl && curl --version | head -1 || echo "⚠️  curl not found (deployment check disabled)"; }
 [ -n "$VERIFY_DEPLOYMENT_URL" -o "$RUNTIME" = true ] && \
   { python3 -c "import playwright" 2>/dev/null && echo "✅ playwright installed (used automatically when a browser check is needed)" \
     || echo "ℹ️  playwright not found — browser-based checks will fall back to curl-only (pip3 install playwright && playwright install chromium to enable)"; }
@@ -478,7 +472,7 @@ After Phase 2a: read tech-stack.json.
         Print "ℹ️  Skill files detected but --skill-security was not passed — Phase 4b skipped by default."
         Do not run Phase 4b.
     Run Phase 5 (unless skipped) — passes --poc, --runtime,
-      --verify-deployment's URL, and the --yes flag if set; Phase 5's own
+      the --context deployment URL, and the --yes flag if set; Phase 5's own
       Step 0.4 handles the confirmation gate and the live check (with
       automatic browser escalation if the HTTP-only result is inconclusive)
       before its per-finding loop begins, and Part 3 handles dynamic

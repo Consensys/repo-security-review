@@ -339,12 +339,12 @@ else
   echo "   Install from: https://docs.docker.com/get-docker/"
 fi
 
-# Optional: Playwright + Chromium (used automatically by --verify-deployment
+# Optional: Playwright + Chromium (used automatically by the deployment check
 # and --runtime when a check needs a browser — no separate flag)
 # Check-only — never auto-installed. The Chromium binary download is large
 # enough that it should be an explicit, visible step the user takes.
 echo ""
-echo "=== Optional: Playwright + Chromium (auto-used by --verify-deployment / --runtime) ==="
+echo "=== Optional: Playwright + Chromium (auto-used by the deployment check / --runtime) ==="
 if python3 -c "import playwright" &>/dev/null; then
   echo "✅ playwright (Python package) installed"
   if python3 -c "

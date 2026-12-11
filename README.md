@@ -21,7 +21,7 @@ mkdir -p ~/.claude/skills
 git clone https://github.com/Consensys/repo-security-review ~/.claude/skills/repo-security-review
 ```
 
-Install the external scanners the phases use (`gitleaks`, `osv-scanner`, `semgrep`, `jq`, `curl` for `--verify-deployment`, and optionally `docker` for `--runtime`):
+Install the external scanners the phases use (`gitleaks`, `osv-scanner`, `semgrep`, `jq`, `curl` for the live deployment check, and optionally `docker` for `--runtime`):
 
 ```bash
 bash ~/.claude/skills/repo-security-review/scripts/setup.sh
@@ -29,7 +29,7 @@ bash ~/.claude/skills/repo-security-review/scripts/setup.sh
 
 The script installs the scanners it can via `brew`, `go`, `pip3` or a release download (also the optional `pip-audit`, `grype` and `poetry` for Python/Java repos). On Debian/Ubuntu it uses `sudo apt-get` for `jq`. Anything the script installs itself is pinned to a reviewed version (`go install`, `pip3`) and release downloads (`gitleaks`, `osv-scanner`, `grype`, `jq`) are checked against SHA-256 values stored in the script and installed to `~/.local/bin`, so a tampered download is refused. `brew`/`apt`/`yum` install their own latest versions. Semgrep rule packs are fetched from the Semgrep registry unpinned. `docker` and `playwright`+Chromium are check-only — it reports whether they're present but never installs them. A missing tool just degrades the matching phase; a failing phase never aborts the pipeline.
 
-**Optional browser checks.** XSS/CSRF/clickjacking verification (`--runtime`) and the browser recheck for `--verify-deployment` use headless Chromium automatically, no separate flag. To enable it:
+**Optional browser checks.** XSS/CSRF/clickjacking verification (`--runtime`) and the browser recheck for the live deployment check use headless Chromium automatically, no separate flag. To enable it:
 
 ```bash
 pip3 install playwright --break-system-packages && playwright install chromium
@@ -74,12 +74,12 @@ In any Claude Code session (CLI or Desktop), point the skill at a local repo pat
 # CI / headless — PR-diff review, no full-repo scan needed first
 /repo-security-review . --pr origin/main --output ./pr-security-report --yes
 
-# Threat-model interview (writes threat-model.md with a diagram, calibrates severity),
-# and verify the real deployment is auth-gated
-/repo-security-review /path/to/repo --threat-model --verify-deployment https://app.example.com
+# Provide deployment context (exposure, deployed URL, ADR / threat-model docs) —
+# asked interactively — and calibrate severity from it
+/repo-security-review /path/to/repo --context
 
-# Reuse a saved threat model without prompts (CI / --pr)
-/repo-security-review . --threat-model docs/threat-model.md --yes
+# Reuse a saved context file without prompts (CI / --pr)
+/repo-security-review . --context .security-context.json --yes
 
 # Dynamically verify AND keep the PoC scripts (including any XSS/CSRF/
 # clickjacking findings, browser-driven automatically)
@@ -105,10 +105,9 @@ In any Claude Code session (CLI or Desktop), point the skill at a local repo pat
 | `--poc` | off | Opt-in: persist the constructed exploit for each finding Phase 5 confirms (including reduced-confidence ones) as a durable script under `pocs/`. Independent of `--runtime` — doesn't execute anything by itself. Without it, no files are written under `pocs/`. No effect in `--pr` mode; forced off in `--vendor` mode. |
 | `--runtime` | off | Opt-in: dynamically verify eligible findings against the app stood up in Docker (curl or headless browser, chosen automatically per finding type). A clean result can strengthen or soften the verdict. No longer implies `--poc` — the exploit is discarded after use unless `--poc` is also set. No effect in `--pr` mode; ignored in `--vendor` mode. |
 | `--vendor` | off | Third-party adoption audit. Skips secrets/dependencies, forces PoC generation off, ignores `--runtime`, pins every phase to the Standard tier (Sonnet family, never Opus), auto-runs Phase 4b (LLM/AI skill security) when skill/agent files are present, and produces an adoption-risk report (verdict + conditions + "what it does" + adopter-side controls). Validation still runs. |
-| `--pr <base>...<head>` | none | PR review mode. Reviews only a pull request's diff — no full-repo scan needed first. `--pr <base>` is shorthand for `<base>...HEAD`. Pins to the Standard tier (Sonnet family), writes `pr-report.md`. `--poc`, `--runtime` and `--verify-deployment` have no effect here. Mutually exclusive with `--repos` and `--vendor`. Needs the base branch's history available locally to compute the diff — a shallow/single-branch checkout (GitHub Actions' default) isn't enough; fetch full history (`fetch-depth: 0`) plus the base ref explicitly (`git fetch origin <base>`) before running in CI. |
-| `--threat-model [path]` | none | Opt-in threat-modeling interview. Asks four questions (who can reach the system, which adversaries matter, what it trusts, what to protect), then writes `.security-review/threat-model.md` — system overview, a Mermaid diagram of components, entry points and trust boundaries, adversaries, assets, and threat paths linked to findings — plus `threat-model.json` with your answers. The Reach answer also calibrates severity: answering only "this machine" softens severity by −2 tiers for findings with a genuine network entry point (code-level findings like a hardcoded secret are not softened); any other answer keeps the pessimistic default, and the skill overrides a "local" claim if the code shows the service is published. Adversaries/Trust/Assets only steer the analysis — they never lower a severity. `--threat-model <path>` reloads a saved `threat-model.md`/`.json` without asking (required with `--yes`; in `--pr` mode only this form applies). Replaces the old `--local` flag. |
-| `--verify-deployment <url>` | none | Opt-in: send one live, passive HTTP check to a real deployment URL so Phase 5 derives `auth_required_to_reach` from an actual observation (login/SSO redirect, WAF challenge) instead of a declared claim. Also collects a few cheap TLS/security-header posture checks (HSTS/CSP/cookie flags, negotiated TLS version+cipher, weak-protocol acceptance) that corroborate matching Phase 4 findings — not a Qualys-style grading pass, just ground truth for existing findings. If the gating check is inconclusive, automatically escalates to a headless-browser recheck (no separate flag). Gated behind confirmation prompt(s) (`--yes` auto-confirms). Writes `deployment-verification.json`. No effect in `--pr` mode or when `validation` is skipped. |
-| `--yes` | off | Non-interactive / CI mode — auto-confirms every gate: the `--output` copy, the `--runtime` Docker gate, the `--verify-deployment` gate (including its browser-escalation prompt), and the pure-skill-repo auto-skip. Path-safety checks on `--output` still apply. Aborts if no repo path or `--repos` is given. |
+| `--pr <base>...<head>` | none | PR review mode. Reviews only a pull request's diff — no full-repo scan needed first. `--pr <base>` is shorthand for `<base>...HEAD`. Pins to the Standard tier (Sonnet family), writes `pr-report.md`. `--poc` and `--runtime` have no effect here, and a `--context` deployment URL is ignored. Mutually exclusive with `--repos` and `--vendor`. Needs the base branch's history available locally to compute the diff — a shallow/single-branch checkout (GitHub Actions' default) isn't enough; fetch full history (`fetch-depth: 0`) plus the base ref explicitly (`git fetch origin <base>`) before running in CI. |
+| `--context [path]` | none | Opt-in deployment context the code can't reveal. Asks three questions: where the app will be reachable (`localhost only`, `public`, or `public but authenticated`), whether a deployed instance exists (its URL triggers one live, passive HTTP check, plus cheap TLS/security-header posture checks and an automatic headless-browser recheck if inconclusive, behind a confirmation prompt that `--yes` auto-accepts), and any design documents to attach (an ADR or your team's own threat model — read as context, never as proof). `localhost only` softens severity by −2 tiers for findings with a network entry point; `public but authenticated` enables the authentication boundary gate only if no live check ran and the code shows protected routes; the skill overrides a claim the code contradicts. `--context <path>` loads a saved `context.json` without asking (required with `--yes`; in `--pr` mode only the exposure answer applies). Writes `context.json`. The skill does not generate a threat model — that is the development team's artifact. Replaces the old `--local` flag. |
+| `--yes` | off | Non-interactive / CI mode — auto-confirms every gate: the `--output` copy, the `--runtime` Docker gate, the live deployment-check gate (including its browser-escalation prompt), and the pure-skill-repo auto-skip. Path-safety checks on `--output` still apply. Aborts if no repo path or `--repos` is given. |
 | `--cost` | off | Write `.security-review/cost-report.md` — duration and estimated token consumption for every phase that ran (and named subphases, e.g. 3b, Phase 5's Exploit Construction/Dynamic Verification parts).|
 | `--phase2-model <family>` | `opus` | Model family for Phase 2, the architecture analysis: `opus` (default), `sonnet`, `haiku`, `fable` or `mythos`. Family aliases only — no version pinning or exact model IDs. An explicit choice is never silently substituted; the run aborts if that family is unavailable. `fable` and `mythos` are never defaults or fallbacks — only used when you pick them. No effect in `--vendor` or `--pr` mode. |
 | `--skill-security` | off | Opt-in: run Phase 4b (LLM/AI skill security) on a mixed repo that also contains a `SKILL.md`/`.claude/commands/`. Without it, a mixed repo never runs Phase 4b by default — just having those files present isn't reason enough, since ordinary `CLAUDE.md`/`AGENTS.md` docs are common in AI-assisted projects. Redundant on a repo that's *entirely* skill/agent content (Phase 4b auto-runs there regardless) and in `--vendor` mode (already auto-runs it). |
@@ -118,7 +117,7 @@ In any Claude Code session (CLI or Desktop), point the skill at a local repo pat
 
 ### Output
 
-Working artifacts go to `<repo>/.security-review/` (per-phase JSON, `final-report.md`, plus `threat-model.md`/`threat-model.json` with `--threat-model`, `pocs/` only when `--poc` is set, `cost-report.md` with `--cost`, `deployment-verification.json` with `--verify-deployment`); `--output` copies the report + PoCs out. In multi-repo mode, start from `system-report.md` in the output directory. In `--pr` mode, artifacts use `pr-`-prefixed filenames (`pr-findings.json`, `pr-validated.json`, `pr-report.md`) so they never collide with a prior or later full scan's output in the same repo.
+Working artifacts go to `<repo>/.security-review/` (per-phase JSON, `final-report.md`, plus `context.json` with `--context`, `pocs/` only when `--poc` is set, `cost-report.md` with `--cost`, `deployment-verification.json` when `--context` supplies a deployment URL); `--output` copies the report + PoCs out. In multi-repo mode, start from `system-report.md` in the output directory. In `--pr` mode, artifacts use `pr-`-prefixed filenames (`pr-findings.json`, `pr-validated.json`, `pr-report.md`) so they never collide with a prior or later full scan's output in the same repo.
 
 ---
 

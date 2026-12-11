@@ -10,7 +10,7 @@ This document explains how the pipeline is put together, what each stage does an
 2. [What you get](#what-you-get)
 3. [Architecting the pipeline](#architecting-the-pipeline)
    - [Tech stack detection](#tech-stack-detection)
-   - [Architectural analysis and threat modeling](#architectural-analysis-and-threat-modeling)
+   - [Architectural analysis and deployment context](#architectural-analysis-and-deployment-context)
    - [Secrets](#secrets)
    - [Dependencies: CVEs, reachability and priority](#dependencies-cves-reachability-and-priority)
    - [Code-level hypothesis generation](#code-level-hypothesis-generation)
@@ -53,7 +53,7 @@ A run produces a working directory, `<repo>/.security-review/`, whose centrepiec
 | **False Positives** | Findings the judge rejected, each with the reason. Always shown, because a visible rejection log is what lets a reader trust the survivors. |
 | **Skipped Phases** | Anything that did not run, and why. |
 
-Optional artefacts sit next to it: `threat-model.md` (with a diagram) when you ask for a threat model, `pocs/` when you ask for proof-of-concept scripts, `deployment-verification.json` when you point the skill at a live URL, and `cost-report.md` when you ask where the tokens went.
+Optional artefacts sit next to it: `context.json` when you supply deployment context, `pocs/` when you ask for proof-of-concept scripts, `deployment-verification.json` when you point the skill at a live URL, and `cost-report.md` when you ask where the tokens went.
 
 ---
 
@@ -70,7 +70,7 @@ flowchart TD
     subgraph FINDER["Finder layer - isolated subagents"]
         P1["Phase 1<br/>Secrets"]:::finder
         P2A["Phase 2a<br/>Tech stack"]:::finder
-        P2["Phase 2<br/>Architecture and threat model"]:::finder
+        P2["Phase 2<br/>Architecture analysis"]:::finder
         P3["Phase 3 and 3b<br/>Dependencies and reachability"]:::finder
         P4["Phase 4<br/>OWASP code analysis"]:::finder
         P4B["Phase 4b<br/>LLM and agent security"]:::opt
@@ -102,35 +102,33 @@ Phase 2a reads the manifests and a bounded set of files and writes `tech-stack.j
 
 The same stage builds a **surface map** that classifies directories as production, test, fixture, example or demo, with a confidence level. The validator later uses it to avoid spending effort on code that never ships. It also decides whether the repository is a pure skill or agent repository, which switches on a specialised analysis described below.
 
-### Architectural analysis and threat modeling
+### Architectural analysis and deployment context
 
 Phase 2 is the one stage that runs on the deep tier with extended reasoning. It reads the security-relevant files in full and analyses design rather than lines: trust boundaries, the authentication and authorization model, sensitive data flow, third-party integrations, infrastructure configuration, missing controls, and session and token handling. It must account for every security-relevant file, listing what it read in full, what it read in chunks, and what it skipped and why, so a reader can see the review's coverage rather than assume it.
 
 One output is easy to overlook and does a lot of work later: `auth_coverage`, a map of which route patterns are public and which are protected. The validator uses it to decide whether a finding sits behind a login.
 
-**An opt-in threat model.** With `--threat-model`, the skill asks the owner four questions before it starts, because some context cannot be read from code:
+**Opt-in deployment context.** Some of what decides a finding's real severity cannot be read from code, and the development team is the one who knows it. With `--context`, the skill asks three questions before it starts:
 
 ```mermaid
 flowchart LR
     classDef q fill:#eef6ff,stroke:#5b8def,color:#1a1a1a
     classDef out fill:#e8f5e9,stroke:#5a9a5a,color:#1a1a1a
     classDef steer fill:#f5f5f5,stroke:#888,color:#1a1a1a
-    Q1["Reach<br/>Who can reach it?"]:::q --> CAL["deployment_target<br/>local or public"]:::out
-    Q2["Adversaries<br/>Who worries you?"]:::q --> STEER["Steers where<br/>Phase 2 and 4 look"]:::steer
-    Q3["Trust<br/>What does it trust?"]:::q --> STEER
-    Q4["Assets<br/>What matters most?"]:::q --> STEER
-    CAL --> SEV["Severity calibration"]:::out
-    STEER --> MODEL["threat-model.md<br/>with diagram"]:::out
-    CAL --> MODEL
-    P2["Phase 2 code analysis"]:::q --> MODEL
+    Q1["Exposure<br/>local, public, or<br/>public and authenticated"]:::q --> CAL["Severity calibration"]:::out
+    Q2["Deployed URL"]:::q --> LIVE["Live deployment check<br/>after confirmation"]:::out
+    Q3["Design documents<br/>ADR, threat model"]:::q --> P2["Phase 2 reads them<br/>as context"]:::steer
+    LIVE --> CAL
     P2 -->|"contradicting evidence"| CAL
 ```
 
-*Figure 2: The threat-model interview. Only the Reach answer can change a severity, and the code can overrule it.*
+*Figure 2: The context questions. Only exposure can change a severity, and the code and the live check can overrule it.*
 
-The design is deliberately asymmetric. Owner statements are useful but unverifiable, and a wrong "this is internal only" would silently hide a real flaw. So only one answer, Reach, can change severity, and only toward *less* severe: the sole answer "only this machine" marks the deployment local; every other answer, including "internal network or VPN", stays on the pessimistic public default. The other three answers steer attention and populate the document but can never lower a severity or reject a finding. And the owner's claim is checked: if Phase 2 finds concrete evidence that a "local" service is actually published, such as hosting configuration or an exposed port, it overrides the claim to public and records the conflict.
+The design is deliberately asymmetric. A team's statements are useful but unverifiable, and a wrong "this is localhost only" would silently hide a real flaw. So only the exposure answer can change severity, and only toward *less* severe. "Localhost only" softens findings that have a network entry point; "public" changes nothing; "public but authenticated" enables the authentication boundary gate only when no live check ran and Phase 2 finds protected routes in the code. A live check, when one runs, always wins, and Phase 2 drops either claim if the code contradicts it: a hosting configuration that publishes a "local" service, or an application where every route is public despite the "authenticated" claim.
 
-Phase 2 then emits a structured model of components, entry points, trust boundaries, data flows, assets and threat paths, where every row must cite a file and line. Phase 6 renders it as `threat-model.md`, including a Mermaid diagram with confirmed finding IDs placed on the components they affect. A saved model can be reloaded with `--threat-model <path>`, which is also how CI and PR runs use it without prompting.
+The deployed URL is not contacted silently. It triggers the live deployment check described below, behind a confirmation prompt that `--yes` auto-accepts.
+
+The attached documents are context, not evidence. Phase 2 reads an ADR or a threat model the team wrote, records what it claims about authentication, trust boundaries and out-of-scope areas, and tests each claim against the code. A document helps decide where to look first; it can never lower a severity, reject a finding, or end the search. The skill does not generate a threat model: that is a design artifact the development team owns, so the right input is theirs. A saved `context.json` can be reloaded with `--context <path>`, which is how CI and PR runs use it without prompting.
 
 ### Secrets
 
@@ -252,7 +250,7 @@ A clean dynamic result can promote or demote a verdict, but never straight to re
 
 `--poc` persists the constructed exploit as a script under `pocs/` for a human to keep or re-run later. Without it, the exploit used by `--runtime` is written to a scratch path and deleted, and no `pocs/` directory is created. PoC scripts never contain real secrets; credentials are replaced with labelled placeholders.
 
-`--verify-deployment <url>` is a separate, lighter kind of evidence. It sends one passive HTTP request to a real deployment, observes whether the site is gated by a login or SSO redirect or fronted by a WAF challenge, and, if that is inconclusive, escalates to a headless-browser recheck after its own confirmation. In the same visit it records cheap TLS and header facts: HSTS, CSP, cookie flags, the negotiated protocol and cipher, whether a legacy protocol is accepted. These are used only to corroborate or contradict matching findings. They are not a grading scan.
+A deployed URL given through `--context` adds a separate, lighter kind of evidence. The skill sends one passive HTTP request to the real deployment, observes whether the site is gated by a login or SSO redirect or fronted by a WAF challenge, and, if that is inconclusive, escalates to a headless-browser recheck after its own confirmation. In the same visit it records cheap TLS and header facts: HSTS, CSP, cookie flags, the negotiated protocol and cipher, whether a legacy protocol is accepted. These are used only to corroborate or contradict matching findings. They are not a grading scan.
 
 ### Severity calibration
 
@@ -263,7 +261,7 @@ flowchart LR
     classDef src fill:#eef6ff,stroke:#5b8def,color:#1a1a1a
     classDef ax fill:#fff4e6,stroke:#e0883a,color:#1a1a1a
     classDef res fill:#e8f5e9,stroke:#5a9a5a,color:#1a1a1a
-    TM["Owner Reach answer<br/>threat-model.json"]:::src --> A1["Axis 1<br/>local only: minus 2 tiers"]:::ax
+    TM["Exposure answer<br/>context.json"]:::src --> A1["Axis 1<br/>local only: minus 2 tiers"]:::ax
     DV["Live deployment check<br/>deployment-verification.json"]:::src --> A2["Axis 2<br/>gated: minus 1 tier"]:::ax
     A1 --> E{"Finding has a real<br/>network entry point?"}
     A2 --> E2{"Pre-auth finding that<br/>survived the boundary gate?"}
@@ -308,7 +306,7 @@ A representative finding looks like this (illustrative content):
 
 **Needs Review** has four parts so that "unresolved" never collapses into one undifferentiated pile. Part A holds findings confirmed at reduced confidence, in the full format above plus a Confidence line. Part B is a table of findings awaiting runtime evidence, external information the repository cannot supply, or cross-repo context. Part C lists findings in non-production surfaces. Part D lists findings behind a login. Each row carries its reason.
 
-Three more details: the **False Positives** table is always present; every report ends with a methodology footnote saying a clean result means no issue was found, not that none exists; and, when a threat model was used, the Summary carries one line stating that severities reflect the recorded deployment context, so a reader knows the assumption exists.
+Three more details: the **False Positives** table is always present; every report ends with a methodology footnote saying a clean result means no issue was found, not that none exists; and, when deployment context was supplied, the Summary carries one line stating that severities reflect it, so a reader knows the assumption exists.
 
 ---
 
@@ -320,7 +318,7 @@ A security tool reads untrusted code with an agent that can run commands. The sk
 
 **The finder-to-judge boundary is structural.** Because phases exchange file paths rather than conversation, the validator cannot inherit a finder's confidence. It re-reads the source and re-derives the flow. This protects against a confident but wrong finder, and it limits the damage if a finder was manipulated by something in the repository. The skill is explicit that this second boundary does not replace the first: the validator also reads repository files, so it is equally exposed to injection and relies on the same data-not-instructions rule.
 
-**Humans stay in control of anything with side effects.** Four actions require an explicit confirmation, which `--yes` can auto-accept for CI but which are never silent otherwise: copying output to `--output`, starting Docker for `--runtime`, sending a request for `--verify-deployment`, and launching a browser. Path-safety checks on `--output`, such as rejecting sensitive destinations, are never bypassed, even with `--yes`. Dynamic verification uses ephemeral, headless, origin-scoped browser contexts with downloads disabled, and the skill is told never to reason about the host's toolchain when building the target. PoCs are not executed unless `--runtime` is set.
+**Humans stay in control of anything with side effects.** Four actions require an explicit confirmation, which `--yes` can auto-accept for CI but which are never silent otherwise: copying output to `--output`, starting Docker for `--runtime`, sending a request to the deployed URL from `--context`, and launching a browser. Path-safety checks on `--output`, such as rejecting sensitive destinations, are never bypassed, even with `--yes`. Dynamic verification uses ephemeral, headless, origin-scoped browser contexts with downloads disabled, and the skill is told never to reason about the host's toolchain when building the target. PoCs are not executed unless `--runtime` is set.
 
 **Findings stay out of the chat.** Until the final report exists, every phase prints status only. Only the report's own summary is echoed afterward. The detail lives in a file you control, not in terminal scrollback.
 
@@ -350,7 +348,7 @@ flowchart TD
 
 **Vendor (`--vendor`).** For the question "is this open-source tool safe to adopt?", the audience is your security team and the deliverable is an adoption judgment: **adopt**, **adopt with conditions**, or **do not adopt**, plus the conditions for safe internal use and a plain-English description of what the tool does. Findings are framed as risk to the adopter, with a *mitigation available to us* line in place of a remediation, since the vendor will not fix them. Secrets and dependency scanning are skipped, PoCs are off, `--runtime` is ignored, and every phase uses the standard model tier.
 
-**Pull request (`--pr`).** A diff-scoped mode that does not need a prior scan. It builds cheap structural context, scans the diff for secrets and OWASP issues, checks dependencies only if the diff touches a manifest, validates, and writes `pr-report.md`. It also detects **regressions**: a security control the diff removed or weakened is reported in its own section even though the changed code looks harmless on its own. It recommends blocking a merge for critical and high findings. It is built for CI; with `--yes` and a saved threat model it runs with no prompts, and it needs the base branch's full history available to compute the diff. It is deliberately not a substitute for the periodic full review, because it cannot see anything outside the diff.
+**Pull request (`--pr`).** A diff-scoped mode that does not need a prior scan. It builds cheap structural context, scans the diff for secrets and OWASP issues, checks dependencies only if the diff touches a manifest, validates, and writes `pr-report.md`. It also detects **regressions**: a security control the diff removed or weakened is reported in its own section even though the changed code looks harmless on its own. It recommends blocking a merge for critical and high findings. It is built for CI; with `--yes` and a saved context file it runs with no prompts, and it needs the base branch's full history available to compute the diff. It is deliberately not a substitute for the periodic full review, because it cannot see anything outside the diff.
 
 ---
 
@@ -381,7 +379,7 @@ We want to be careful about what we claim here.
 - **No whole-program taint analysis.** The review is static and rule-guided. Cross-file data flows can be missed, which is why every report ends with the note that a clean result is not a proof of absence.
 - **LLM non-determinism.** Two runs on the same repository can produce slightly different candidate lists. Validation narrows the variance but does not remove it.
 - **Reachability is estimated.** Dependency reachability rests on code search and, for transitive packages, on dependency-path tooling; it defaults to "indeterminate" when unsure, which errs toward keeping severity.
-- **Owner context is unverifiable.** The threat-model answers are taken at face value apart from one cross-check. That is why they can only lower severity in one narrow case and can never reject a finding.
+- **Supplied context is unverifiable.** The exposure answer is taken at face value apart from a cross-check against the code, and attached documents are never evidence. That is why context can only lower severity in narrow cases and can never reject a finding.
 - **Dynamic verification needs a runnable target.** If the application cannot be built in Docker, findings stay at their static verdict. That is reported plainly and is not treated as evidence.
 - **Scope of PR mode.** A diff review cannot see the repository-wide authentication map or anything outside the changed files.
 - **Not a replacement for human review or a penetration test.** The output is a prioritised, evidence-backed starting point.
@@ -396,8 +394,8 @@ Install the skill under `~/.claude/skills/` and run the setup script to install 
 # Full review of one repository
 /repo-security-review /path/to/repo
 
-# Add a threat model with a diagram, and verify the live deployment
-/repo-security-review /path/to/repo --threat-model --verify-deployment https://app.example.com
+# Provide deployment context (asked interactively) to calibrate severity
+/repo-security-review /path/to/repo --context
 
 # Dynamically verify findings in Docker and keep the PoC scripts
 /repo-security-review /path/to/repo --runtime --poc
