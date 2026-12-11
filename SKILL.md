@@ -1169,6 +1169,8 @@ from having the validator's full reasoning in context while it's still fresh.
    - Any flags relevant to it (`--poc`, `--runtime`, and
      `verify_deployment_url` — `context.json`'s `deployment_url` (plus `--yes`,
      for their confirmation gates) — for Phase 5, and `context.json`'s path for Phases 2, 4 and 5,
+     `skill_dir` (this skill's own directory, so Phase 3b can run
+     `scripts/dep_paths.py`) for Phase 3,
      `--vendor` for Phase 6 **and** Phase 7 — selects the vendor report format,
      `--cost` for every phase that runs — each appends its own duration +
      token section to the cost report,

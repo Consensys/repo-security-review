@@ -140,7 +140,7 @@ Phase 3 finds known vulnerabilities in dependencies and Phase 3b asks the questi
 
 Scanning starts with `osv-scanner` across all lockfiles, supplemented by `npm audit`, `pip-audit` or `grype` where the ecosystem warrants it. Results are merged by advisory alias, not just CVE ID, so advisories that have no CVE (GitHub advisories, malicious-package notices) are kept. Each finding is then enriched with an **EPSS** score (the modelled likelihood of exploitation) and membership in the **CISA KEV** catalog (observed exploitation in the wild).
 
-Reachability is assessed per finding. The analysis first classifies how the package arrives, since a vulnerable package the application never imports directly is usually transitive, and "I found no import" proves nothing about transitive code. It then searches for import and call sites and traces them toward an entry point that can receive untrusted input. The result is reachable, unreachable, or indeterminate, and the rules are asymmetric by design: anything incomplete defaults to indeterminate, which keeps the severity. Absence of evidence from a bounded search is not treated as evidence of absence.
+Reachability is assessed per finding. The analysis first classifies how the package arrives, since a vulnerable package the application never imports directly is usually transitive, and "I found no import" proves nothing about transitive code. That classification comes from the lockfile itself (a bundled helper parses `package-lock.json`, `yarn.lock` and `pnpm-lock.yaml`), so it works on a fresh clone with no install; package-manager tools are only a second choice, and "could not be determined" is reported only when neither answers. It then searches for import and call sites and traces them toward an entry point that can receive untrusted input. The result is reachable, unreachable, or indeterminate, and the rules are asymmetric by design: anything incomplete defaults to indeterminate, which keeps the severity. Absence of evidence from a bounded search is not treated as evidence of absence.
 
 ```mermaid
 flowchart TD
@@ -278,6 +278,8 @@ Eligibility matters as much as the discount. A hardcoded secret, a weak cipher c
 ### The report
 
 Phase 6 turns validated state into the final document. It does not re-derive any verdict: it reads `report_tier`, `contextual_severity` and the other fields the earlier phases computed and renders them.
+
+Dependency advisories are grouped into one finding per package, with a table of the individual advisories, so a package with several CVEs is one item to act on rather than several.
 
 Findings are assigned a **priority** that is separate from severity and reflects how soon to act:
 

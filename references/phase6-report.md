@@ -43,8 +43,21 @@ Phase 3 and PR mode has its own dependency step):
   value). **Priority** is `priority` from `phase3b-reachability.json` — do not
   run the Priority table below on them; Phase 3b already applied its own
   KEV/EPSS/reachability rules.
-- Severity counts in the Summary use `summary_effective` from
-  `phase3b-reachability.json` for the CVE share of the total.
+- **Group by package.** After the join, group advisories by ecosystem + package
+  name. Each group is **one** finding in `## Findings` — never one finding per
+  advisory. Group severity is the highest `effective_severity` among its
+  members; group priority is the best (lowest-numbered) `priority` among them;
+  sorting and "Fix immediately" use those. The group's ID is the lowest C-id in
+  it, and every member's C-id appears in the advisory table. A package with one
+  advisory is a group of one. Advisories for different installed versions of the
+  same package stay in the same group, one row per version.
+- Severity counts in the Summary tally the grouped findings by group severity
+  (the Summary table is a tally of what appears in `## Findings`).
+  `summary_effective` in `phase3b-reachability.json` counts advisories, so it is
+  **not** used for the report's totals. When the Summary prose describes
+  dependency reachability, state the real split from `phase3b-reachability.json`
+  (for example how many advisories are indeterminate, reachable, or dev-only and
+  unreachable) — never generalize one case to all of them.
 - If `phase3b-reachability.json` is missing or has no entry for a finding, fall
   back to the CVSS `severity` and Priority P2, and say so in the finding's
   description ("reachability not assessed").
@@ -584,20 +597,33 @@ separate `**Also identified as**` label — fold it into the description prose.
 {If evidence notes a security_posture cross-check ("confirmed live" — Phase 5 Step 3):}
 > ✅ **Confirmed live** — the deployment's actual cookie/TLS configuration matches this finding (live deployment check), independent of Docker/`--runtime`.
 
-**Dependency CVE variant (C-XXX).** Same template with these changes — there is
-no validation status, no PoC and no Runtime Validated badge for a CVE finding:
-- Title: `{package} — {cve_id, or advisory_id when cve_id is null}`
+**Dependency CVE variant (one finding per package).** Same template with these
+changes — there is no validation status, no PoC and no Runtime Validated badge
+for a CVE finding:
+- Title: `{package} — {N} advisories` (or `{package} — {cve_id, or advisory_id
+  when cve_id is null}` when the group has one). ID: the group's lowest C-id.
+- **Priority**: the group's best priority (see grouping rule above).
 - **Category**: `Dependency CVE`
 - **File**: the lockfile / manifest path (no line number)
-- **Description**: what the CVE is, then one line each for: `{package}
-  {installed_version}` → fixed in `{fixed_version}` (or "no fixed version
-  available"); EPSS `{epss_score}` and `In CISA KEV` when `in_kev` is true;
-  reachability — `reachable: true | false | indeterminate` with the 3b
-  `evidence.entry_point` when reachable, or the `dependency_path.via` parent
-  when transitive; and, when `effective_severity` differs from the CVSS
-  `severity`, the reason (e.g. "downgraded: not reachable, EPSS < 0.1").
-- **Impact**: what exploitation of this CVE allows, scoped to how the package is used here
-- **Remediation**: the upgrade — `{package}` to `{fixed_version}` — or the mitigation when none exists
+- **Description**: one sentence on what the advisories have in common, then the
+  package-level reachability from `dependency_path`: scope (`runtime` or
+  `dev`), direct or transitive and the `via` parents, and `source`. Say
+  "reachability could not be determined" **only** when `source` is `default`;
+  otherwise state what the lockfile or tool showed. Then the advisory table:
+
+  | Advisory | Installed | Fixed in | Severity | EPSS | KEV | Reachability |
+  |---|---|---|---|---|---|---|
+  | {cve_id or advisory_id} ({C-id}) | {installed_version} | {fixed_version, or none} | {effective_severity} | {epss_score} | {yes / no} | {reachable / indeterminate / unreachable} |
+
+  Show at most eight rows (highest severity first) and end with `+{n} more:
+  {C-ids}` if there are more. When a row's `effective_severity` differs from its
+  CVSS severity, add a short reason beneath the table (for example "downgraded:
+  dev-only, EPSS < 0.1"); when 3b recorded an `evidence.entry_point`, name it.
+- **Impact**: what exploitation of the most severe advisory allows, scoped to
+  how the package is used here
+- **Remediation**: one upgrade target per installed version that clears every
+  row (the highest `fixed_version` in that version's series), or the mitigation
+  when no fixed version exists
 
 ---
 

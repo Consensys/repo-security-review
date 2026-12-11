@@ -315,17 +315,37 @@ Unreachable CVEs are still reported but at lower effective severity.
 
 ### Dependency path (do this before the import search)
 
-Classify each affected package so the import search below isn't misread:
+Classify each affected package so the import search below isn't misread.
+Work through these methods in order and stop at the first that answers:
+
+1. **Lockfile graph (preferred — needs no install).** Run the bundled helper
+   once per lockfile for all affected package names at once; the skill
+   directory path is given to you by the orchestrator as `skill_dir`:
 
 ```bash
-# npm: npm ls <pkg> --all --json        pnpm: pnpm why <pkg> --json
-# pypi: pipdeptree -r -p <pkg> --json   (or parse poetry.lock / Pipfile.lock)
-# fall back to reading the lockfile's dependency edges if the tool is absent
+python3 -I {skill_dir}/scripts/dep_paths.py \
+  --lockfile {repo_path}/<lockfile> [--package-json {repo_path}/<dir>/package.json] \
+  <pkg1> <pkg2> ...
 ```
 
-Record `dependency_path`: `direct` (true/false), `scope` (`runtime` | `dev`;
-`runtime` if ANY path is a runtime dependency), and `via` (the direct
-dependency/dependencies pulling it in). Then:
+   It reads `package-lock.json` (v2/v3), `yarn.lock` (v1, needs the adjacent
+   `package.json`) and `pnpm-lock.yaml` (v5–v9), and prints JSON: for every
+   installed version of each package, `direct`, `scope` (`runtime` if ANY
+   runtime root reaches it, else `dev`) and `via` (the top-level dependencies
+   that pull it in). `"confidence": "none"` with an `error` means it could not
+   parse that lockfile — go to method 2. A package listed under `not_found` is
+   not in that lockfile.
+2. **Package-manager tools** — only if method 1 could not answer and the
+   dependencies are actually installed: `npm ls <pkg> --all --json`,
+   `pnpm why <pkg> --json`, or for Python `pipdeptree -r -p <pkg> --json`
+   (also parse `poetry.lock` / `Pipfile.lock` for `category`/group). These fail
+   on a repo with no `node_modules`, which is common in a fresh clone.
+3. **Conservative default.** If neither answered, say so in `notes` and treat
+   the package as transitive + runtime — never as dev-only.
+
+Record `dependency_path`: `direct` (true/false), `scope` (`runtime` | `dev`),
+`via` (the direct dependency/dependencies pulling it in) and `source`
+(`lockfile` | `tool` | `default`). Then:
 - **direct + runtime** → run the import/call-site search below as written.
 - **transitive + runtime** → search for imports of the *direct parent(s)* in
   `via`, not the vulnerable package; result is `INDETERMINATE` unless the
@@ -333,8 +353,9 @@ dependency/dependencies pulling it in). Then:
   `REACHABLE`).
 - **dev-only (all paths)** → `UNREACHABLE`, except the untrusted-input case
   under INDETERMINATE above.
-If the path tool fails, say so in `notes` and treat the package as
-transitive + runtime (the conservative default) — never as dev-only.
+A result from the conservative default (`source: "default"`) is the only case
+where "reachability could not be determined" is the honest summary; with
+`source: "lockfile"` or `"tool"` you know the scope, so report it.
 
 ### How to Assess Reachability
 
@@ -374,7 +395,8 @@ grep -rn '"{module_path}"' {repo_path} --include="*.go" --exclude-dir=".git"
       "dependency_path": {
         "direct": false,
         "scope": "runtime | dev",
-        "via": ["express"]
+        "via": ["express"],
+        "source": "lockfile | tool | default"
       },
       "evidence": {
         "import_sites": ["src/parser.py:L5"],
