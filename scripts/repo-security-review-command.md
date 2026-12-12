@@ -56,7 +56,7 @@ Options:
                         Standard tier, writes pr-report.md and pr-*.json.
                         Mutually exclusive with --repos and --vendor. No
                         effect from --poc or --runtime;
-                        --context <path> applies (exposure only). Needs the base
+                        --context saved.json applies (exposure only). Needs the base
                         branch's history locally.
   --poc                 Opt-in: persist the constructed exploit for each
                         finding Phase 5 confirms as a durable script under
@@ -101,21 +101,26 @@ Options:
                         never silently substituted: the run aborts if that
                         family is unavailable. fable and mythos are never
                         defaults or fallbacks. No effect in --vendor or --pr.
-  --context [path]      Opt-in deployment context the code cannot reveal.
-                        Asks three questions: where the app will be reachable
-                        (localhost only / public / public but authenticated),
-                        whether a deployed instance exists (its URL triggers
-                        one live check — see below — behind a confirmation
-                        gate), and any design documents to
-                        attach (an ADR or your team's threat model — read as
-                        context, never as proof). Localhost-only softens
-                        severity by -2 tiers for findings with a network entry
-                        point; public-but-authenticated enables the boundary
-                        gate only if no live check ran and the code shows
+  --context [saved.json] [doc ...]
+                        Opt-in deployment context the code cannot reveal.
+                        --context asks two questions: where the app will be
+                        reachable (localhost only / public / public but
+                        authenticated) and whether a deployed instance exists
+                        (its URL triggers one live check — see below —
+                        behind a confirmation gate). --context saved.json
+                        loads a saved context.json without asking.
+                        --context adr.md threat-model.md attaches design
+                        documents (.md/.txt/.adoc/.rst, up to five, may live
+                        outside the repo; text files @-attached to the
+                        command count too) — read as context, never as proof.
+                        The forms combine. Localhost-only softens severity by
+                        -2 tiers for findings with a network entry point;
+                        public-but-authenticated enables the boundary gate
+                        only if no live check ran and the code shows
                         protected routes; a claim the code contradicts is
-                        overridden. --context <path> loads a saved
-                        context.json without asking (required with --yes; in
-                        --pr mode only the exposure applies). Writes
+                        overridden. With --yes give a .json and/or documents
+                        (documents alone default to public, no URL); in --pr
+                        mode only a saved file's exposure applies. Writes
                         <repo>/.security-review/context.json. Replaces
                         --local. data_sensitivity stays hardcoded to "pii".
                         README is always read by Phase 2a regardless.
@@ -250,6 +255,9 @@ Examples:
   # Reuse a saved context file without prompts
   /repo-security-review ~/repos/my-service --context .security-context.json --yes
 
+  # Attach the team's ADR / threat model as design context
+  /repo-security-review ~/repos/my-service --context docs/adr/0003-auth.md docs/threat-model.md
+
   # Multi-repo: review three microservices and get a system-level report
   /repo-security-review --repos ~/svcs/auth,~/svcs/gateway,~/svcs/users --output ~/reports/my-system
 
@@ -294,19 +302,21 @@ Parse `$ARGUMENTS` for:
   have named subphases). No file-read tables, coverage, greps, or
   checks-run detail — renamed from `--debug`, which used to include that.
   See SKILL.md → Cost Report for the format.
-- `--context [path]` → opt-in: without a path, the orchestrator asks three
-  questions once (AskUserQuestion: exposure, deployed URL, design documents),
-  writes `context.json` to the working directory. `local` exposure sets
+- `--context [saved.json] [doc ...]` → opt-in: bare `--context` asks two
+  questions once (AskUserQuestion: exposure, deployed URL) and writes
+  `context.json` to the working directory. `--context saved.json` loads a
+  saved file; `--context a.md b.md` attaches design documents (no separate
+  flag; `@`-attached text files count too; the orchestrator takes paths only
+  and copies the files into `context-docs/`). `local` exposure sets
   `deployment_target: "local"` (−2 tiers, network-entry findings only);
   `public_authenticated` enables the Phase 5 boundary gate only if no live
   check ran and Phase 2 finds protected routes; Phase 2 overrides either claim
   the code contradicts. The deployed URL triggers the live check described
-  below, behind a confirmation prompt. Attached documents are read by
-  Phase 2 as context, never as evidence. With a path, loads a saved file
-  instead. `--yes` requires the path form; `--pr` accepts only the path form
-  (exposure only). Replaces `--local`. `data_sensitivity` is hardcoded to
-  `"pii"`. README.md is always read by Phase 2a regardless. When unset, the
-  skill behaves exactly as before.
+  below, behind a confirmation prompt. Documents are read by Phase 2 as
+  context, never as evidence. `--yes` needs a `.json` and/or documents; `--pr`
+  accepts only a saved file (exposure only). Replaces `--local`.
+  `data_sensitivity` is hardcoded to `"pii"`. README.md is always read by
+  Phase 2a regardless. When unset, the skill behaves exactly as before.
 - Deployment check (the `--context` deployed URL; the old `--verify-deployment`
   flag now aborts with a pointer here): Phase 5 (Step 0.4) sends one live,
   passive HTTP GET to the URL, gated behind an explicit confirmation prompt

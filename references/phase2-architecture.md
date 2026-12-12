@@ -431,7 +431,10 @@ security-relevant claims they make and test each one against the code:
 - A document that describes intent, trust boundaries or out-of-scope areas
   helps you decide **where to look first**. It is never the reason to stop
   looking.
-- Phases 4 and 5 may consult `documented_claims` as hints, but must re-verify
+- Only Phase 5 consumes `documented_claims` (as mitigation leads and
+  contradiction signals); Phase 4 deliberately ignores the documents, so its
+  code analysis stays independent of what the team believes about its own design.
+  Phase 5 must re-verify
   in code before relying on one.
 
 ### Check the declared exposure against the code

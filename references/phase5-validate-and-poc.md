@@ -46,6 +46,9 @@ reasoning/conversation, not avoiding their JSON). You receive:
   fires whenever the plain HTTP check is inconclusive, gated only by its own
   confirmation prompt.
 - `tech-stack.json` path (includes `runtime_hints` used for Dockerfile synthesis)
+- With `--context` documents attached: `phase2-architecture.json → context.documented_claims`
+  (the security claims Phase 2 extracted from the team's ADRs/threat model, each
+  already tested against the code) — see Step 2
 - The `is_multi_repo` flag (true when the orchestrator is running in `--repos`
   mode) — see Step 0.5 for how this changes standalone Phase 2 finding handling
 
@@ -567,6 +570,25 @@ Actively look for controls that would neutralize the vulnerability:
 
 A mitigation on some paths but not all = valid finding for the unprotected
 paths. Note which paths are unprotected.
+
+**Documented claims (only if `documented_claims` exists).** If a claim covers
+the area this finding sits in, use it as a lead — never as evidence:
+- `verified: "yes"` — Phase 2 found code implementing the claim. Go read that
+  control (`evidence` has the `file:line`) and confirm it actually covers *this*
+  entry point and sink. If it does, record it under `mitigations_checked` like
+  any other control. The document's say-so is worth nothing by itself; a claim
+  that does not hold for this path changes nothing.
+- `verified: "no"` — the code contradicts the documentation (a control the
+  document says exists is absent or weaker). Do not soften anything. Note it in
+  `exploitability_notes` ("documented as protected; code contradicts at
+  `file:line`") — it supports `CONFIRMED` over `CONFIRMED_LOW_CONFIDENCE`.
+- `verified: "unknown"` — no effect on the verdict.
+
+When a claim bore on a finding, record it on the finding so the report can link
+them: `"documentation": {"source": "docs/adr/0003-auth.md", "claim": "…",
+"verified": "yes | no | unknown", "effect": "mitigation lead confirmed |
+contradiction noted | none"}`. A document can never, on its own, move a finding
+to `FALSE_POSITIVE`, lower its severity, or skip any validation step.
 
 ### Step 3: Type-specific verification
 

@@ -108,7 +108,7 @@ Phase 2 is the one stage that runs on the deep tier with extended reasoning. It 
 
 One output is easy to overlook and does a lot of work later: `auth_coverage`, a map of which route patterns are public and which are protected. The validator uses it to decide whether a finding sits behind a login.
 
-**Opt-in deployment context.** Some of what decides a finding's real severity cannot be read from code, and the development team is the one who knows it. With `--context`, the skill asks three questions before it starts:
+**Opt-in deployment context.** Some of what decides a finding's real severity cannot be read from code, and the development team is the one who knows it. With `--context`, the skill asks two questions before it starts, and takes design documents as arguments rather than as a question:
 
 ```mermaid
 flowchart LR
@@ -117,7 +117,7 @@ flowchart LR
     classDef steer fill:#f5f5f5,stroke:#888,color:#1a1a1a
     Q1["Exposure<br/>local, public, or<br/>public and authenticated"]:::q --> CAL["Severity calibration"]:::out
     Q2["Deployed URL"]:::q --> LIVE["Live deployment check<br/>after confirmation"]:::out
-    Q3["Design documents<br/>ADR, threat model"]:::q --> P2["Phase 2 reads them<br/>as context"]:::steer
+    Q3["Attached documents<br/>ADR, threat model<br/>passed as arguments"]:::q --> P2["Phase 2 reads them<br/>as context"]:::steer
     LIVE --> CAL
     P2 -->|"contradicting evidence"| CAL
 ```
@@ -128,7 +128,7 @@ The design is deliberately asymmetric. A team's statements are useful but unveri
 
 The deployed URL is not contacted silently. It triggers the live deployment check described below, behind a confirmation prompt that `--yes` auto-accepts.
 
-The attached documents are context, not evidence. Phase 2 reads an ADR or a threat model the team wrote, records what it claims about authentication, trust boundaries and out-of-scope areas, and tests each claim against the code. A document helps decide where to look first; it can never lower a severity, reject a finding, or end the search. The skill does not generate a threat model: that is a design artifact the development team owns, so the right input is theirs. A saved `context.json` can be reloaded with `--context <path>`, which is how CI and PR runs use it without prompting.
+The attached documents are context, not evidence. Phase 2 reads an ADR or a threat model the team wrote, records what it claims about authentication, trust boundaries and out-of-scope areas, and tests each claim against the code. A document helps decide where to look first; it can never lower a severity, reject a finding, or end the search. Phase 4 deliberately ignores the documents so its code analysis stays independent of what the team believes about its own design. The validator uses a verified claim only as a lead for its mitigation hunt, re-reading the control in code, and treats a claim the code contradicts as a signal that the finding is real. The final report gets a short "Documentation vs. Code" section listing the document claims that were contradicted by the code or could not be verified; claims that checked out are not listed. The skill does not generate a threat model: that is a design artifact the development team owns, so the right input is theirs. Documents are passed as `--context adr.md threat-model.md` or `@`-attached to the command, and may live outside the repo. A saved `context.json` can be reloaded with `--context saved.json`, which is how CI and PR runs use it without prompting.
 
 ### Secrets
 

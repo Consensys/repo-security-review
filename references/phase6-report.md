@@ -256,6 +256,8 @@ Structure:
 ---
 ## False Positives          ← report_tier: REJECTED; always include; builds trust
 ---
+## Documentation vs. Code   ← only if design documents were attached and a claim was contradicted or unverified; omit otherwise
+---
 ## Skipped Phases           ← omit if nothing was skipped
 ```
 
@@ -372,6 +374,38 @@ findings take the `priority` Phase 3b computed; skip this table for them too.
 ---
 
 ## Shared Report Fragments
+
+**Fragment — Documentation vs. Code** (Default and Vendor reports; never PR mode).
+Render only when `context.json` has `document_copies` **and**
+`phase2-architecture.json → context.documented_claims` contains at least one
+claim with `verified: "no"` or `"unknown"`. Claims that checked out
+(`verified: "yes"`) are **not** listed — the section exists to show what the
+team's documents say that the code does not back up. It is not a findings
+section and carries no priority or severity:
+
+```markdown
+## Documentation vs. Code
+
+Security claims in the attached design documents ({comma-separated file names})
+that the review could not confirm in the code. Claims that checked out are not
+listed.
+
+| Source | Claim | Status | Evidence |
+|--------|-------|--------|----------|
+| docs/adr/0003-auth.md | All /admin routes require SSO | Contradicted by code | `src/admin/routes.js:14` has no auth check — see O-004 |
+| docs/threat-model.md | Webhook payloads are signature-verified | Not verified | No implementing code found |
+```
+
+- **Status**: `Contradicted by code` for `verified: "no"`, `Not verified` for
+  `"unknown"`. List contradicted claims first.
+- **Evidence**: the `file:line` from the claim record; append `— see {ID}` when
+  a validated finding carries a matching `documentation` record
+  (`verified: "no"`). Use the finding's original ID.
+- At most fifteen rows; end with `+{n} more` if there are more.
+- Never restate a claim as a vulnerability here — a contradiction that is
+  exploitable is already a finding in the report; this table only connects the
+  document to it.
+
 
 Referenced by name from the mode structures below — insert the fragment
 verbatim at the referenced point rather than re-deriving the wording. Modes
@@ -641,6 +675,8 @@ empty section.}
 
 ---
 
+{Fragment: Documentation vs. Code — omit entirely when it does not apply.}
+
 ## Skipped Phases
 {Omit this entire section if nothing was skipped.}
 
@@ -786,6 +822,8 @@ no finding has `report_tier: NEEDS_REVIEW`.}
 validation" if the table would be empty).}
 
 ---
+
+{Fragment: Documentation vs. Code — omit entirely when it does not apply.}
 
 ## Scope & Limitations
 
