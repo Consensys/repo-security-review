@@ -285,7 +285,7 @@ Findings are assigned a **priority** that is separate from severity and reflects
 
 | Priority | Meaning |
 |---|---|
-| P0 | A runtime-confirmed exploit, or a critical finding with no authentication prerequisite. The only priority listed under Fix immediately. |
+| P0 | A runtime-confirmed exploit of high or critical severity, or a critical finding with no authentication prerequisite. Fix immediately lists only P0 findings, plus exposed secrets. |
 | P1 | High severity, exploitable with low preconditions. |
 | P2 | Medium severity, or a fast fix is available. |
 | P3 | Low severity, or a medium that needs design or configuration change. |

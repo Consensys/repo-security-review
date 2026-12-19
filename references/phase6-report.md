@@ -34,8 +34,9 @@ Read all that exist (some may be absent if a phase was skipped):
 **Dependency CVE findings** (C-XXX, default mode only — Vendor mode skips
 Phase 3 and PR mode has its own dependency step):
 - Build each one by joining `phase3-cves.json` (package, versions, EPSS, KEV)
-  with `phase3b-reachability.json` (matched on `cve_id`, or `advisory_id` when
-  `cve_id` is null).
+  with `phase3b-reachability.json`, matched on the finding `id` (`C-NNN`) —
+  never on `cve_id`, which can repeat across findings (one CVE in several
+  package versions).
 - They never pass through Phase 5, so like LLM findings they have no
   `report_tier` and are exempt from the "Findings is `report_tier: CONFIRMED`
   only" gate — they always render in `## Findings`, with no validation status.
@@ -148,7 +149,7 @@ and must never be re-run against a finding that already has
 | Softener | Applies to | Source |
 |----------|-----------|--------|
 | `deployment_target: local` (−2 tiers) | findings with a genuine network entry point only (`data_flow.entrypoint` set) — never findings with `data_flow: null` (hardcoded secrets, crypto choices, CI/CD injection, etc. — not reached through the deployment at all) | `context.json` (`--context`) |
-| `auth_required_to_reach: true` (−1 tier) | pre-auth findings with a genuine network entry point only (findings that survived the Phase 5 boundary gate) — never findings with `boundary_gate.ran: false` (hardcoded secrets, crypto choices, CI/CD injection, etc. — the auth wall doesn't gate their exposure) | `deployment-verification.json` (live check, `classification: gated`) or an owner-declared authenticated deployment — never a declared claim |
+| `auth_required_to_reach: true` (−1 tier) | pre-auth findings with a genuine network entry point only (findings that survived the Phase 5 boundary gate) — never findings with `boundary_gate.ran: false` (hardcoded secrets, crypto choices, CI/CD injection, etc. — the auth wall doesn't gate their exposure) | `deployment-verification.json` (live check, `classification: gated`); or, only when there is no definite live answer and never in PR mode, the team's `public_authenticated` declaration backed by Phase 2's protected routes |
 
 **This mechanism only exists for `phase5-validated.json`-covered findings.**
 Phase 3 CVE findings (`phase3-cves.json`/`phase3b`) never enter Phase 5's
@@ -186,8 +187,13 @@ directly instead of re-deriving it:
 - A Phase 2 finding with `"validation_status": "MERGED"` carries
   `"duplicate_of": "O-XXX"` — treat `O-XXX` as canonical, omit the Phase 2
   finding from the unified Findings list, and fold one sentence of its
-  architectural framing into `O-XXX`'s description (take the higher severity
-  of the two).
+  architectural framing into `O-XXX`'s description. **Severity is `O-XXX`'s
+  own `contextual_severity`, unchanged** — never re-read the Phase 2 record's
+  severity (it is uncalibrated, and taking it would undo the context
+  adjustment). The merged ID follows its canonical finding into whichever
+  section that one renders in — Findings, Needs Review ("also identified as
+  A-XXX") or the False Positives row ("covers A-XXX too") — so it never
+  silently disappears.
 - Every other Phase 2 finding present in `phase5-validated.json` (`source_phase: 2`,
   `validation_status` anything other than `MERGED`) was independently
   validated — render it per its own `report_tier` (see Needs Review section
@@ -364,11 +370,14 @@ in `## Needs Review` → Part A instead, with a Confidence line in place of
 Priority) or a `REJECTED` one — those don't belong in any P0–P3/Backlog
 bucket at all. Secrets always P0; skip this table for them. Dependency CVE
 findings take the `priority` Phase 3b computed; skip this table for them too.
-(Vendor mode assigns no priorities.)
+Phase 4b LLM findings, and findings rendered at face value because validation
+was skipped (`--skip validation`), **do** get a Priority from this table, judged
+on their own severity — every finding in `## Findings` has one, because the
+section sorts by it. (Vendor mode assigns no priorities.)
 
 | Priority | Criteria |
 |----------|---------|
-| P0 | Runtime-confirmed exploit (`RUNTIME_CONFIRMED`). Critical severity with no auth prerequisite. |
+| P0 | Runtime-confirmed exploit (`RUNTIME_CONFIRMED`) at HIGH or CRITICAL severity, or Critical severity with no auth prerequisite. (A runtime-confirmed MEDIUM/LOW is ranked by its severity like any other.) |
 | P1 | High severity, exploitable without complex preconditions (unauthenticated or low-priv user). |
 | P2 | Medium severity, or fast fix available (e.g. a single `upgrade` command). |
 | P3 | Low severity. Medium-severity finding requiring design or config changes. |
@@ -452,7 +461,8 @@ section is empty and omitted — see Deduplication Step above).}
 
 *Part A — Confirmed at Reduced Confidence* (`validation_status:
 CONFIRMED_LOW_CONFIDENCE`): unlike the other three parts, this is a real,
-Phase-5-confirmed finding with a full write-up and a PoC (see Validation
+Phase-5-confirmed finding with a full write-up (and a PoC when one was
+generated — see Validation
 Decision in `phase5-validate-and-poc.md`) — it's here, not in `## Findings`,
 purely because exploitability itself is uncertain enough that it shouldn't
 sit next to a fully-confirmed finding. Uses the **same per-finding template
@@ -509,7 +519,12 @@ inconclusive):
 |----|------|------|---------|-----------------|
 | O-007 | SQLi | test/helpers/db_test.go:L45 | test (high confidence) | CI pipeline with live DB credentials would expose the injection |
 
-(Vendor mode uses its own adopter-framed variant of this part — see Vendor Report Structure.)
+**Vendor mode variant of Part C** (adopter-framed — the vendor's tests and
+examples are not something you deploy, but you may still ship or run them):
+lead-in `> Real defects in the vendor's test, fixture, example or demo code.
+They are not part of the shipped product, but matter if your team runs the
+vendor's examples or test harness in an environment with real credentials.`
+Columns: `| ID | Type | File | Surface | Risk if you run it |`.
 
 *Part D — Post-Auth Code Vulnerabilities* (`validation_status: BOUNDARY_NOT_CROSSED`,
 only occurs when the deployment is known to be authentication-gated — a live
@@ -518,9 +533,13 @@ the team declared it public-but-authenticated and Phase 2 found protected routes
 
 > Vulnerabilities confirmed in code but not reachable by unauthenticated actors per Phase 2 boundary analysis. Real code defects — excluded from the main findings list because the deployment is authentication-gated (a live deployment check found a gate, or the team declared one and the code backs it up). If that auth gate is ever bypassed, these become immediately exploitable.
 
-| ID | Type | File | Auth Gate | Action |
-|----|------|------|-----------|--------|
-| O-005 | SQLi | api/admin/search.ts:L34 | `authMiddleware + requireAdminRole` (high confidence) | Fix proactively — one auth bypass away from critical |
+| ID | Type | File | Auth Gate | Gate source | Action |
+|----|------|------|-----------|-------------|--------|
+| O-005 | SQLi | api/admin/search.ts:L34 | `authMiddleware + requireAdminRole` (high confidence) | live check | Fix proactively — one auth bypass away from critical |
+
+"Gate source" comes from the finding's `boundary_gate.source`: `live check` for
+a live `gated` result, `declared by the team (not verified live)` for an
+owner-declared one.
 
 **Fragment — False Positives table:**
 Investigated and ruled out:
@@ -572,9 +591,10 @@ finding plus every Phase 3 CVE and Phase 4b LLM finding (by effective
 severity) — this table is a tally of what appears in `## Findings` below, not
 a curated spotlight.}
 
-**Fix immediately**: {bullet list — `report_tier: CONFIRMED` findings plus
-Phase 3 CVE findings (which carry no `report_tier`), restricted further to
-Priority P0 only, one line each — P1 and below never appear here. `CONFIRMED_LOW_CONFIDENCE`
+**Fix immediately**: {bullet list — exposed secrets (always P0: one line per
+secret, location only, never the value), then `report_tier: CONFIRMED`
+findings plus Phase 3 CVE findings (which carry no `report_tier`), restricted
+further to Priority P0 only, one line each — P1 and below never appear here. `CONFIRMED_LOW_CONFIDENCE`
 findings can never appear here at all — they're never `report_tier: CONFIRMED`
 in the first place, so this is a structural exclusion, not a special case to
 remember.}
@@ -671,7 +691,7 @@ for a CVE finding:
 
   | Advisory | Installed | Fixed in | Severity | EPSS | KEV | Reachability |
   |---|---|---|---|---|---|---|
-  | {cve_id or advisory_id} ({C-id}) | {installed_version} | {fixed_version, or none} | {effective_severity} | {epss_score} | {yes / no} | {reachable / indeterminate / unreachable} |
+  | {cve_id or advisory_id} ({C-id}) | {installed_version} | {fixed_version, or none} | {effective_severity} | {epss_score} | {yes / no} | {from 3b `reachable`: yes → reachable, no → unreachable, indeterminate → indeterminate} |
 
   Show at most eight rows (highest severity first) and end with `+{n} more:
   {C-ids}` if there are more. When a row's `effective_severity` differs from its
@@ -832,8 +852,7 @@ validation status and no PoC — state `Validation: not applicable (architectura
 
 {Fragment: Needs Review table — all four parts (A: Confirmed at Reduced
 Confidence, B: general table, C: Non-Production Surface, D: Post-Auth),
-applying the Vendor mode adopter-framed wording for Part C noted in the
-fragment. Part A's finding template uses the Vendor Findings template's
+applying the "Vendor mode variant of Part C" defined in the fragment. Part A's finding template uses the Vendor Findings template's
 fields (Risk if adopted / Mitigation available to us), not the default
 report's (Impact / Remediation) — same substitution as the main Vendor
 Findings section. Omit the entire `## Needs Review` heading and section if
@@ -1006,7 +1025,7 @@ substitution note). Two subsections, not four — PR mode collapses the
 default report's Parts B/C/D into one flat table (only ever two possible
 statuses there, stays readable as one table) but keeps
 `CONFIRMED_LOW_CONFIDENCE` as its own richer subsection, same reasoning as
-the default report: it's a real, fully-written-up finding with a PoC, not a
+the default report: it's a real, fully-written-up finding, not a
 one-line table row.}
 
 **Confirmed at Reduced Confidence** (`validation_status: CONFIRMED_LOW_CONFIDENCE`,

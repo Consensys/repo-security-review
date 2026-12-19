@@ -59,7 +59,7 @@ re-derivation cost):
   bare number via a shell command and never puts finding content in your
   context — that's fine.) If your tooling reads the whole file, discard the
   `findings` array from context immediately and do not reason from it.
-- **Never cite a Phase 2 finding ID (`P2-XXX`) anywhere in a Phase 4 finding**
+- **Never cite a Phase 2 finding ID (`A-XXX`) anywhere in a Phase 4 finding**
   — not in `description`, `attack_vector`, `remediation`, or anywhere else. If
   Phase 4's independent analysis happens to land on the same underlying issue
   Phase 2 flagged, that's expected and fine (see below) — it stands alone
@@ -69,7 +69,11 @@ re-derivation cost):
 - **Surface annotation**: for each finding you emit, match its `file` path
   against `surface_map.non_production[].pattern` (glob matching). Set
   `surface_type` to the matching category (`test`, `fixture`, `example`,
-  `demo`), or `"production"` if no pattern matches. Set `surface_confidence`
+  `demo`). If no `non_production` pattern matches but the path matches a
+  `surface_map.ambiguous[].pattern`, set `surface_type: "ambiguous"` — an
+  ambiguous surface is **treated as production** by every downstream gate
+  (same as Phase 2a's definition); the label only records why the path was
+  questioned. Otherwise set `"production"`. Set `surface_confidence`
   to the matched entry's `confidence`, or — when no pattern matches and
   `surface_map.classification_confidence` is `"high"` — to `"high"` (meaning
   it is confidently production). Fallback-to-`"unknown"` rule: see Output
@@ -136,7 +140,7 @@ back to "run".
 | A03 SQL Injection | `has_database: true` | `has_database: false` |
 | A03 NoSQL Injection | `"mongodb"` or `"redis"` in `database_types` | not present |
 | A03 Command Injection | `has_shell_execution: true` | `has_shell_execution: false` |
-| A03 Template Injection | `has_html_rendering: true` | `has_html_rendering: false` |
+| A03 Template Injection (incl. server-side template injection) | a template engine is declared in a manifest or imported in source (see the Template Injection section) — regardless of `has_html_rendering` or `is_api_only` | no template engine dependency or import found on a fully-searched stack |
 | A03 LDAP/XPath Injection | grep for ldap/xpath usage first | not found |
 | A04 Insecure Design | always | — |
 | A05 Security Misconfiguration | always | — |
@@ -151,10 +155,29 @@ back to "run".
 | A03 JS-Context XSS | `has_js_expression_attributes: true` | `has_js_expression_attributes: false` — **do NOT skip because the project uses an auto-escaping template engine** |
 | A01 Field-level Data Exposure | always | — |
 
-### OWASP API Top 10 — Run Only if `is_api_only: true` OR API endpoints detected
+### OWASP API Top 10 — Run if `is_api_only: true` OR any API surface is detected
 
-If `is_api_only: false` AND no `/api/` routes found: skip all API Top 10 checks
-and log: `ℹ️  OWASP API Top 10 skipped — project does not appear to be API-based`
+A path prefix is not a reliable API signal — APIs live under `/v1/`, `/graphql`,
+`/rpc`, bare `/users`, or behind gRPC with no HTTP route at all. Run the API
+Top 10 when **any** of these hold:
+- `is_api_only: true`
+- any route/handler definition, **whatever its path** — e.g. Phase 2's
+  `auth_coverage` lists routes, or the route-discovery grep in
+  `phase2-architecture.md` (Flask/FastAPI decorators, Express/Koa
+  `app|router.get/post…`, Spring `@*Mapping`, Go `HandleFunc`/`Handle`/gin/echo
+  routes, Rails `routes.rb`, Django `urls.py`) matches anything
+- a GraphQL schema or resolver (`*.graphql`, `*.gql`, `type Query`,
+  `buildSchema`, `ApolloServer`, `graphene`, `strawberry`, `gqlgen`)
+- a gRPC/protobuf service (`*.proto` with a `service` block, `grpc.NewServer`,
+  `add_*Servicer_to_server`, `@GrpcService`)
+- a JSON response API in a mixed app (handlers returning `jsonify`, `res.json`,
+  `JsonResponse`, `@RestController`, `render json:`)
+
+Skip only on a **confident negative**: none of the above found on a recognized,
+fully-searched stack (Step 1 fail-safe rule). Then log:
+`ℹ️  OWASP API Top 10 skipped — no route, GraphQL or gRPC definitions found (confident negative)`.
+If the search was incomplete or the framework unrecognized, run the checks and
+add `OWASP-API-Top-10` to `checks_run_reduced_confidence`.
 
 | API Check | Run if | Skip if |
 |-----------|--------|---------|
@@ -213,34 +236,45 @@ TECH={repo_path}/.security-review/tech-stack.json
 # wasn't available at setup time either).
 RULES_CACHE="$HOME/.config/repo-security-review/semgrep"
 
-# Primary language → Semgrep registry pack name.
+# Detected languages → Semgrep registry pack names. Every detected language
+# gets its pack, not just the first — a Go backend with a TypeScript frontend
+# needs both. PRIMARY_LANG (never LANG, which is the locale variable and would
+# change the behaviour of every later command) is kept for logging only.
 # Go's registry pack is p/golang, not p/go — all others match their language name.
-LANG=$(python3 -c \
-  "import json; d=json.load(open('$TECH')); \
-   langs=d.get('languages',[]); print(langs[0] if langs else '')" 2>/dev/null)
-case "$LANG" in
-  go) SEMGREP_LANG="golang" ;;
-  *)  SEMGREP_LANG="$LANG" ;;
-esac
+# Language names are lowercased and restricted to [a-z0-9+#-] before use.
+DETECTED_LANGS=$(python3 -c \
+  "import json,re; d=json.load(open('$TECH')); \
+   print(' '.join(l.lower() for l in d.get('languages',[]) \
+                  if isinstance(l,str) and re.fullmatch(r'[A-Za-z0-9+#-]+', l)))" 2>/dev/null)
+PRIMARY_LANG=$(printf '%s\n' "$DETECTED_LANGS" | tr ' ' '\n' | head -1)
 
 # Use a shell array so the list works correctly in both bash and zsh.
 # (In zsh, "for x in $VAR" does NOT word-split — arrays are required.)
 CANDIDATE_CONFIGS=(p/owasp-top-ten p/security-audit)
 
-# Language pack (if the language is known).
-[ -n "$SEMGREP_LANG" ] && CANDIDATE_CONFIGS+=("p/${SEMGREP_LANG}")
+# Command substitution word-splits in both bash and zsh, so iterate over it
+# directly rather than over an unquoted variable.
+for lang in $(printf '%s\n' "$DETECTED_LANGS" | tr ' ' '\n'); do
+  case "$lang" in
+    go) SEMGREP_LANG="golang" ;;
+    *)  SEMGREP_LANG="$lang" ;;
+  esac
+  # Language pack.
+  CANDIDATE_CONFIGS+=("p/${SEMGREP_LANG}")
 
-# Language-specific security pack, where a dedicated one exists.
-# p/javascript covers both JS and TS files (cross-JS/TS rules); p/typescript
-# is already added above via the generic language-pack line for TypeScript projects.
-# p/nodejs-scan (404) was renamed in the registry to p/nodejsscan (no hyphen) —
-# verified live and, unlike p/express→p/javascript, has ZERO rule overlap with
-# p/javascript (it's the ported njsscan ruleset, not a Semgrep-native one) —
-# added unconditionally for JS/TS since it's a genuinely distinct rule source.
-case "$SEMGREP_LANG" in
-  golang)            CANDIDATE_CONFIGS+=(p/gosec) ;;
-  javascript|typescript) CANDIDATE_CONFIGS+=(p/javascript p/nodejsscan) ;;
-esac
+  # Language-specific security pack, where a dedicated one exists.
+  # p/javascript covers both JS and TS files (cross-JS/TS rules); p/typescript
+  # is already added above via the generic language-pack line for TypeScript projects.
+  # p/nodejs-scan (404) was renamed in the registry to p/nodejsscan (no hyphen) —
+  # verified live and, unlike p/express→p/javascript, has ZERO rule overlap with
+  # p/javascript (it's the ported njsscan ruleset, not a Semgrep-native one) —
+  # added unconditionally for JS/TS since it's a genuinely distinct rule source.
+  case "$SEMGREP_LANG" in
+    golang)            CANDIDATE_CONFIGS+=(p/gosec) ;;
+    javascript|typescript) CANDIDATE_CONFIGS+=(p/javascript p/nodejsscan) ;;
+  esac
+done
+[ -n "$PRIMARY_LANG" ] || echo "ℹ️  No languages in tech-stack.json — running only the always-on packs."
 
 # Framework packs — map detected frameworks in tech-stack.json to Semgrep packs.
 # Iterate directly over python3 command substitution output, which word-splits
@@ -473,14 +507,17 @@ Severity guide:
 
 ```bash
 # Weak hash algorithms (flag in password / token / integrity contexts)
-grep -rn "md5\|MD5\|sha1\b\|SHA1\b\|sha256\b\|SHA256\b\|hashlib\." \
+# (SHA-256 is not a weak hash and is deliberately absent; it is only a finding
+# when used unsalted/unstretched for passwords — the A07 password-storage check
+# covers that.)
+grep -rn "md5\|MD5\|sha1\b\|SHA1\b\|hashlib\." \
   {repo_path} \
   --include="*.go" --include="*.py" --include="*.js" --include="*.ts" \
   --include="*.rb" --include="*.php" --include="*.java" \
   --exclude-dir="vendor" --exclude-dir="node_modules" --exclude-dir=".git" | head -30
 
 # Insecure PRNG used for security-sensitive values
-grep -rn '"math/rand"\|rand\.Intn\|rand\.Float\|random\.random()\|Math\.random()\b' \
+grep -rn '"math/rand"\|rand\.Intn\|rand\.Float\|random\.random()\|Math\.random(' \
   {repo_path} \
   --include="*.go" --include="*.py" --include="*.js" --include="*.ts" \
   --exclude-dir="vendor" --exclude-dir="node_modules" --exclude-dir=".git" | head -20
@@ -591,9 +628,48 @@ HTML escaping) for this attribute type. Most do not:
 If context-aware JS escaping is NOT confirmed: treat direct variable interpolation
 into JS expression attributes as a potential XSS sink and trace the source.
 
-**Template Injection** (only if `has_html_rendering: true`):
+**Template Injection / SSTI** (run whenever a template engine dependency or
+import is present — **not** gated on `has_html_rendering`: an API that renders
+emails, PDFs, notifications or config from templates is just as exposed to
+server-side template injection, and SSTI is usually RCE):
+
+```bash
+# Template engines declared in manifests or imported in source
+grep -rniE "jinja2|mako|chameleon|genshi|django\.template|tornado\.template|\
+handlebars|nunjucks|\bejs\b|\bpug\b|\bjade\b|mustache|dot\.js|eta\b|liquid|\
+twig|smarty|blade|freemarker|velocity|thymeleaf|pebble|jinjava|\
+text/template|html/template|pongo2|\berb\b|\bslim\b|\bhaml\b|tera|askama|handlebars-rust" \
+  {repo_path} \
+  --include="package.json" --include="requirements*.txt" --include="pyproject.toml" \
+  --include="Pipfile" --include="go.mod" --include="Gemfile" --include="pom.xml" \
+  --include="build.gradle" --include="build.gradle.kts" --include="composer.json" \
+  --include="Cargo.toml" --include="*.py" --include="*.js" --include="*.ts" \
+  --include="*.go" --include="*.rb" --include="*.php" --include="*.java" --include="*.kt" \
+  --exclude-dir="node_modules" --exclude-dir="vendor" --exclude-dir=".git" | head -30
+
+# SSTI sinks — a template *source* string built from or equal to user input
+grep -rnE "render_template_string\(|(^|[^A-Za-z_])Template\(|from_string\(|\
+ejs\.render\(|pug\.(render|compile)\(|nunjucks\.renderString\(|\
+Handlebars\.compile\(|template\.New\(.*\)\.Parse\(|ERB\.new\(|\
+createTemplate\(|new Template\(|Velocity\.evaluate\(" \
+  {repo_path} \
+  --include="*.py" --include="*.js" --include="*.ts" --include="*.go" \
+  --include="*.rb" --include="*.php" --include="*.java" --include="*.kt" \
+  --exclude-dir="node_modules" --exclude-dir="vendor" --exclude-dir=".git" | head -30
+```
+
+If the first grep finds nothing but the primary language or framework is not
+covered by its pattern list, the negative is low-confidence — run the check
+anyway (fail-safe rule in Step 1).
+
+Look for:
+- User input used as (or concatenated into) the template **source** — e.g.
+  `render_template_string(request.args["t"])`, `Template(user_str).render()`,
+  `Handlebars.compile(req.body.tpl)`, `template.New("x").Parse(userInput)`
 - User input passed directly to template engine as the template name/path
 - `render(template=user_input)` patterns
+- Sandboxed environments (`SandboxedEnvironment`) still need checking — sandbox
+  escapes are well known; note the sandbox but do not treat it as a full fix
 
 **NoSQL Injection** (only if mongodb/redis in `database_types`):
 - Unvalidated query operators ($where, $gt, etc.)
@@ -867,13 +943,12 @@ Write to `{repo_path}/.security-review/phase4-owasp.json`:
 ```json
 {
   "phase": "owasp_analysis",
-  "checks_run": ["A01", "A02", "A03-SQLi", "A07", "A09", "API1", "API2"],
+  "checks_run": ["A01", "A02", "A03-SQLi", "A07", "A08-Deser", "A09", "API1", "API2"],
   "checks_run_reduced_confidence": ["A08-Deser"],
   "checks_skipped": [
     {"check": "A03-XSS", "reason": "is_api_only=true, no HTML rendering detected", "negative_confidence": "confident"},
     {"check": "A03-CmdInj", "reason": "has_shell_execution=false", "negative_confidence": "confident"},
-    {"check": "A08-Deser", "reason": "has_deserialization=false", "negative_confidence": "confident"},
-    {"check": "OWASP-API-Top-10", "reason": "project is not API-based", "negative_confidence": "confident"}
+    {"check": "A10-SSRF", "reason": "has_external_http_calls=false", "negative_confidence": "confident"}
   ],
   "class_negatives": [
     {"class": "SSRF", "confidence": "reduced", "unexamined_files": ["src/cmds/cloud/wget_cmd.rs"], "note": "curl wrapper clean; wget sibling not read"}
@@ -913,7 +988,7 @@ Write to `{repo_path}/.security-review/phase4-owasp.json`:
       "remediation": "Specific fix with code example if possible",
       "poc_needed": true,
       "validation_notes": "What the validator should check",
-      "surface_type": "production | test | fixture | example | demo | unknown",
+      "surface_type": "production | ambiguous | test | fixture | example | demo | unknown",
       "surface_confidence": "high | medium | low | unknown",
       "detection_confidence": "reduced (omit unless this finding came from a check run under the fail-safe gating rule in Step 1)",
       "family_swept": "src/cmds/*/  (pattern: timer.track(format!(...)))",
@@ -933,6 +1008,8 @@ omit the field entirely when empty.
 
 `surface_type` and `surface_confidence` are always present. When `phase2-architecture.json`
 is absent or its `surface_map.classification_confidence` is `"low"`, set both to `"unknown"`.
+`"ambiguous"` (and `"unknown"`) are handled as production: only `test`, `fixture`,
+`example` and `demo` mark a finding as non-production.
 Do not skip findings in non-production surfaces here — Phase 5's Surface Gate owns that
 decision. Phase 4's role is annotation only.
 

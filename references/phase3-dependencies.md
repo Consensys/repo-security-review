@@ -18,10 +18,11 @@ is absent.
 
 ```bash
 find {repo_path} -maxdepth 4 \( \
-  -name "package-lock.json" -o -name "yarn.lock" -o -name "pnpm-lock.yaml" \
-  -o -name "requirements.txt" -o -name "Pipfile.lock" -o -name "poetry.lock" \
+  -name "package-lock.json" -o -name "npm-shrinkwrap.json" \
+  -o -name "yarn.lock" -o -name "pnpm-lock.yaml" \
+  -o -name "requirements*.txt" -o -name "Pipfile.lock" -o -name "poetry.lock" \
   -o -name "go.sum" -o -name "Cargo.lock" \
-  -o -name "pom.xml" -o -name "build.gradle" \
+  -o -name "pom.xml" -o -name "build.gradle" -o -name "build.gradle.kts" \
   -o -name "Gemfile.lock" \
 \) -not -path "*/node_modules/*" -not -path "*/.git/*"
 ```
@@ -30,9 +31,9 @@ Map each found file to an ecosystem:
 
 | Found file | `package_ecosystems` entry | `package_files` group |
 |-----------|--------------------------|----------------------|
-| `package-lock.json` / `yarn.lock` / `pnpm-lock.yaml` | `npm` | `npm` |
+| `package-lock.json` / `npm-shrinkwrap.json` / `yarn.lock` / `pnpm-lock.yaml` | `npm` | `npm` |
 | `requirements*.txt` / `Pipfile.lock` / `poetry.lock` | `pypi` | `pypi` |
-| `pom.xml` / `build.gradle` | `maven` | `maven` |
+| `pom.xml` / `build.gradle` / `build.gradle.kts` | `maven` | `maven` |
 | `go.sum` | `go` | `go` |
 | `Cargo.lock` | `cargo` | `cargo` |
 | `Gemfile.lock` | `rubygems` | `rubygems` |
@@ -173,6 +174,11 @@ Then:
   alias keeps `cve_id: null` and records its identifier in `advisory_id`;
   never drop it for lacking a CVE ID. `MAL-*` entries are always HIGH
   severity or above regardless of score.
+- Give every finding a unique `id` (`C-001`, `C-002`, …). Deduplication is per
+  package + installed version, so the same CVE can legitimately appear in
+  several findings (e.g. two installed versions, or two packages sharing an
+  advisory). `id` — not `cve_id` / `advisory_id` — is the join key Phase 3b and
+  Phase 6 use.
 - Write `phase3-cves.json` now with enrichment fields set to `null` as placeholders —
   Step 4 reads CVE IDs from this file and updates it in place
 
@@ -201,10 +207,16 @@ for chunk in $(echo "$CVE_LIST" | tr ',' '\n' | xargs -n50 | tr ' ' ','); do
   # Pass as a query parameter via --data-urlencode to avoid shell injection
   if curl -sf --max-time 20 -G "https://api.first.org/data/v1/epss" \
        --data-urlencode "cve=${chunk}" -o {repo_path}/.security-review/epss-chunk.json; then
-    jq -s '{data: (.[0].data + .[1].data)}' {repo_path}/.security-review/epss-raw.json \
-      {repo_path}/.security-review/epss-chunk.json > {repo_path}/.security-review/epss-merged.json \
-      && mv {repo_path}/.security-review/epss-merged.json {repo_path}/.security-review/epss-raw.json
-    EPSS_OK=$((EPSS_OK+1))
+    # A chunk counts as OK only if the merge also succeeded (a 200 with an
+    # HTML error page or truncated JSON makes jq fail).
+    if jq -s '{data: (.[0].data + .[1].data)}' {repo_path}/.security-review/epss-raw.json \
+         {repo_path}/.security-review/epss-chunk.json > {repo_path}/.security-review/epss-merged.json \
+       && mv {repo_path}/.security-review/epss-merged.json {repo_path}/.security-review/epss-raw.json; then
+      EPSS_OK=$((EPSS_OK+1))
+    else
+      rm -f {repo_path}/.security-review/epss-merged.json
+      EPSS_FAIL=$((EPSS_FAIL+1))
+    fi
   else
     EPSS_FAIL=$((EPSS_FAIL+1))
   fi
@@ -223,14 +235,27 @@ abort the phase.
 
 **CISA KEV catalog** — download the full list (one HTTP call):
 ```bash
-curl -sf --max-time 30 "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json" \
-  -o {repo_path}/.security-review/kev-catalog.json \
-  || echo '{"vulnerabilities":[]}' > {repo_path}/.security-review/kev-catalog.json
+# KEV_OK=1 only when the download succeeded AND the file parses with a
+# non-empty vulnerabilities array. On failure no catalog file is left behind,
+# so an empty catalog can never be mistaken for "no CVE is in KEV".
+KEV_OK=0
+if curl -sf --max-time 30 "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json" \
+     -o {repo_path}/.security-review/kev-catalog.json \
+   && jq -e '(.vulnerabilities | type == "array") and (.vulnerabilities | length > 0)' \
+     {repo_path}/.security-review/kev-catalog.json > /dev/null; then
+  KEV_OK=1
+else
+  rm -f {repo_path}/.security-review/kev-catalog.json
+fi
+echo "KEV_OK=$KEV_OK"
 ```
 
-Cross-reference each CVE against the `vulnerabilities[].cveID` field. Findings with
-`cve_id: null` cannot be matched and stay `in_kev: null`. If the catalog is
-unreachable, leave `in_kev: null` on all findings and set `enrichment.kev_fetched: false`.
+Set `enrichment.kev_fetched` from `KEV_OK`: `true` when `KEV_OK=1`, otherwise
+`false` with the reason in `kev_fetch_error`. Only when `KEV_OK=1`,
+cross-reference each CVE against the `vulnerabilities[].cveID` field and set
+`in_kev: true`/`false`. Findings with `cve_id: null` cannot be matched and stay
+`in_kev: null`. When `KEV_OK=0`, leave `in_kev: null` on **all** findings —
+never `false`, which would claim a confident negative the fetch did not earn.
 
 After both fetches, update `phase3-cves.json` in place: write the enriched values into
 each finding and set the `enrichment` block fields to reflect fetch success/failure.
@@ -282,7 +307,8 @@ each finding and set the `enrichment` block fields to reflect fetch success/fail
 }
 ```
 
-Set `reachable: null` — Phase 3b fills this in.
+Set `reachable: null` — Phase 3b fills this in (with `"yes"`, `"no"` or
+`"indeterminate"`; see Phase 3b's output).
 
 ---
 
@@ -351,10 +377,13 @@ python3 -I {skill_dir}/scripts/dep_paths.py \
    It reads `package-lock.json` (v2/v3), `yarn.lock` (v1, needs the adjacent
    `package.json`) and `pnpm-lock.yaml` (v5–v9), and prints JSON: for every
    installed version of each package, `direct`, `scope` (`runtime` if ANY
-   runtime root reaches it, else `dev`) and `via` (the top-level dependencies
+   runtime root reaches it, else `dev` if a dev root does, else `unknown`) and `via` (the top-level dependencies
    that pull it in). `"confidence": "none"` with an `error` means it could not
    parse that lockfile — go to method 2. A package listed under `not_found` is
-   not in that lockfile.
+   not in that lockfile. **`scope: "unknown"`** means the helper could not tie
+   the package to any root: treat it exactly like the conservative default
+   (method 3) — transitive + runtime, never dev-only — and record
+   `scope: "unknown"` with a note.
 2. **Package-manager tools** — only if method 1 could not answer and the
    dependencies are actually installed: `npm ls <pkg> --all --json`,
    `pnpm why <pkg> --json`, or for Python `pipdeptree -r -p <pkg> --json`
@@ -363,7 +392,8 @@ python3 -I {skill_dir}/scripts/dep_paths.py \
 3. **Conservative default.** If neither answered, say so in `notes` and treat
    the package as transitive + runtime — never as dev-only.
 
-Record `dependency_path`: `direct` (true/false), `scope` (`runtime` | `dev`),
+Record `dependency_path`: `direct` (true/false), `scope` (`runtime` | `dev` |
+`unknown` — `unknown` is handled as transitive + runtime),
 `via` (the direct dependency/dependencies pulling it in) and `source`
 (`lockfile` | `tool` | `default`). Then:
 - **direct + runtime** → run the import/call-site search below as written.
@@ -419,13 +449,15 @@ grep -rnF -e "\"$PKG\"" -- {repo_path} --include="*.go" --exclude-dir=".git"
   "phase": "reachability",
   "findings": [
     {
+      "id": "C-001",
       "cve_id": "CVE-2023-XXXXX",
-      "reachable": true,
+      "advisory_id": null,
+      "reachable": "yes | no | indeterminate",
       "confidence": "HIGH | MEDIUM | LOW",
       "entry_point_unauthenticated": true,
       "dependency_path": {
         "direct": false,
-        "scope": "runtime | dev",
+        "scope": "runtime | dev | unknown",
         "via": ["express"],
         "source": "lockfile | tool | default"
       },
@@ -447,12 +479,22 @@ grep -rnF -e "\"$PKG\"" -- {repo_path} --include="*.go" --exclude-dir=".git"
 }
 ```
 
-Every `findings[]` entry is keyed by `cve_id`, or by `advisory_id` when
-`cve_id` is null (use `"advisory_id"` in place of `"cve_id"` in that entry).
+Every `findings[]` entry is keyed by `id` — the `C-NNN` id of the
+`phase3-cves.json` finding it assesses — with exactly one entry per Phase 3
+finding. `cve_id` and `advisory_id` are copied through as informational fields
+only; never use them to join, because one CVE can appear in several Phase 3
+findings (different packages or installed versions) with different
+reachability.
+
+`reachable` is a string with three values, mapping to the criteria above:
+`"yes"` (REACHABLE), `"no"` (UNREACHABLE) and `"indeterminate"`
+(INDETERMINATE). Never use a boolean or `null` here — `null` would be read as
+"not assessed", and a boolean cannot express the third outcome.
+
 `summary_effective` counts findings by `effective_severity` and `priority` after
 the rules below — Phase 6 uses it instead of `phase3-cves.json`'s CVSS-only
-`summary`. A `confidence: LOW` result of `reachable: false` is treated as
-`INDETERMINATE` (apply that row of the table), not as a downgrade.
+`summary`. A `confidence: LOW` result of `reachable: "no"` is treated as
+`reachable: "indeterminate"` (apply that row of the table), not as a downgrade.
 
 ### Severity Adjustment Rules
 
@@ -460,15 +502,15 @@ Apply in order — the first matching rule wins.
 
 | Condition | Effective Severity | Priority |
 |---|---|---|
-| `in_kev: true` AND reachable | Keep CVSS severity (floor: HIGH) | **P0** |
-| `in_kev: true` AND unreachable | Keep CVSS severity (floor: HIGH) | **P1** — KEV overrides reachability |
-| `in_kev: true` AND indeterminate | Keep CVSS severity (floor: HIGH), with warning | **P2** — never P1 while reachability is unknown |
-| reachable AND `epss_score >= 0.7` | Keep CVSS severity | **P0** if CRITICAL/HIGH, else **P1** — likely to be exploited and the code is exposed |
-| reachable AND `epss_score < 0.7` (or null) | Keep CVSS severity | **P0** if CRITICAL AND `entry_point_unauthenticated: true`; else **P1** if CRITICAL/HIGH; else **P2** |
-| indeterminate (any EPSS) | Keep CVSS severity with warning | **P2** — indeterminate never produces P0 or P1 |
-| unreachable AND `epss_score >= 0.7` | Keep CVSS severity (no downgrade) | **P2** — EPSS is an internet-wide estimate; a confident "not used here" caps priority but severity is held |
-| unreachable AND `epss_score >= 0.1` | Downgrade one level | **P2** |
-| unreachable AND `epss_score < 0.1` (or null) | Downgrade two levels if unreachability is *structural* (every dependency path is dev-only) or `confidence: HIGH`; otherwise one level | **P3** |
+| `in_kev: true` AND `reachable: "yes"` | Keep CVSS severity (floor: HIGH) | **P0** |
+| `in_kev: true` AND `reachable: "no"` | Keep CVSS severity (floor: HIGH) | **P1** — KEV overrides reachability |
+| `in_kev: true` AND `reachable: "indeterminate"` | Keep CVSS severity (floor: HIGH), with warning | **P2** — never P1 while reachability is unknown |
+| `reachable: "yes"` AND `epss_score >= 0.7` | Keep CVSS severity | **P0** if CRITICAL/HIGH, else **P1** — likely to be exploited and the code is exposed |
+| `reachable: "yes"` AND `epss_score < 0.7` (or null) | Keep CVSS severity | **P0** if CRITICAL AND `entry_point_unauthenticated: true`; else **P1** if CRITICAL/HIGH; else **P2** |
+| `reachable: "indeterminate"` (any EPSS) | Keep CVSS severity with warning | **P2** — indeterminate never produces P0 or P1 |
+| `reachable: "no"` AND `epss_score >= 0.7` | Keep CVSS severity (no downgrade) | **P2** — EPSS is an internet-wide estimate; a confident "not used here" caps priority but severity is held |
+| `reachable: "no"` AND `epss_score >= 0.1` | Downgrade one level | **P2** |
+| `reachable: "no"` AND `epss_score < 0.1` (or null) | Downgrade two levels if unreachability is *structural* (every dependency path is dev-only) or `confidence: HIGH`; otherwise one level | **P3** |
 
 "First matching rule wins" — read top to bottom. When `epss_score: null` or
 `in_kev: null` (fetch failed), treat that signal as absent, apply the rest of

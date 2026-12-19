@@ -220,10 +220,10 @@ grep -rniE "@login_required|@require_auth|@authenticated|requireAuth|verifyToken
 
 # Find centralized middleware registration (Express/Koa/FastAPI/Django/etc.)
 grep -rniE "app\.use\(|router\.use\(|middleware\s*=|MIDDLEWARE\s*=|\
-add_middleware\(|app\.before_request\|before_action\s" \
+add_middleware\(|\.before_request|before_action[[:space:]]" \
   {repo_path} \
-  --include="*.py" --include="*.js" --include="*.ts" \
-  --exclude-dir="node_modules" | head -20
+  --include="*.py" --include="*.js" --include="*.ts" --include="*.rb" \
+  --exclude-dir="node_modules" --exclude-dir=".git" | head -20
 ```
 
 Classify each discovered route as `protected`, `public`, or `unknown`:

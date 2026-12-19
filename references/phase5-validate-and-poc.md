@@ -57,6 +57,11 @@ reasoning/conversation, not avoiding their JSON). You receive:
   already tested against the code) — see Step 2
 - The `is_multi_repo` flag (true when the orchestrator is running in `--repos`
   mode) — see Step 0.5 for how this changes standalone Phase 2 finding handling
+- `approvals` — `{"deployment_check", "deployment_browser", "runtime"}`, each
+  `true`/`false`, collected by the orchestrator before you started. You never
+  prompt the user; anything not approved is skipped.
+- `pr_mode` (`true` when running as PR mode's Step 6) — fills `{pr_mode}` in
+  Part 4 Step 1
 
 > **Genericity note**: everything in this file — the merge/dedup logic, the
 > verdict scheme, the multi-repo deferral — is repo- and finding-content
@@ -95,7 +100,10 @@ reasoning/conversation, not avoiding their JSON). You receive:
 > full-scan mode (only its `exposure` is used here), and Axis 1's `deployment_target` softener applies to any
 > `pr-validated.json` finding with `data_flow.entrypoint` set, same
 > eligibility rule as the full-scan pipeline. Write `contextual_severity`/
-> `severity_adjustment` per finding as usual.
+> `severity_adjustment` per finding as usual. **Secrets found in the diff
+> bypass the Surface Gate** (Step 0): a credential pushed in a test fixture is
+> still a leaked credential, so a secret finding is never marked
+> `SURFACE_NOT_PRODUCTION`.
 
 Re-read the relevant source code from scratch for each finding. Do not
 assume Phase 4 was correct. Your validation must be independent.
@@ -192,13 +200,15 @@ before moving to the next finding:
 Never batch-validate all findings first and then batch-write PoCs. Process
 one finding end-to-end at a time.
 
-Step 5 (Dynamic Verification) is evaluated independently for each finding —
+Dynamic verification (item 5 of the workflow above) is evaluated independently for each finding —
 Docker is only started if at least one finding actually warrants it. See
 "Runtime Value Assessment" below (now also covering `NEEDS_RUNTIME`
-findings, not just `CONFIRMED`/`CONFIRMED_LOW_CONFIDENCE`). Step 4 (Exploit
-Construction) runs whenever `--poc` or `--runtime` is set; Step 5 (Dynamic
-Verification) runs only if `--runtime` is set; Step 6 (Persist) runs only if
-`--poc` is set — each gate is independent of the others.
+findings, not just `CONFIRMED`/`CONFIRMED_LOW_CONFIDENCE`). Exploit
+construction (item 4) runs whenever `--poc` or `--runtime` is set; dynamic
+verification (item 5) runs only if `--runtime` is set and approved; persisting
+(item 6) runs only if `--poc` is set — each is independent of the others. (Do
+not confuse workflow items with the validation Steps 0–5 below: Step 5 there is
+the Boundary Gate.)
 
 **Step 7, "WRITE OUTPUTS," means write to disk now, not hold in memory for a
 single terminal write.** A repo with many candidate findings makes this loop
@@ -232,12 +242,11 @@ confirmation-gate wording, the classification rules, and the
 `deployment-verification.json` schema — this section is only the execution
 recipe.
 
-1. **Confirmation gate first.** If `--yes` is not set, print the
-   confirmation prompt from `SKILL.md` → Verify Deployment and wait for
-   explicit approval before sending anything. If declined, write nothing and
-   proceed to Step 0.5 as if no deployment URL had been given. If
-   `--yes` is set, print the one-line auto-confirm notice and proceed
-   directly — identical rationale to the Part 3 Docker gate below.
+1. **Approval first — never prompt.** You run as a subagent and cannot ask
+   the user anything; the orchestrator already asked (SKILL.md → Approvals) and
+   passed `approvals.deployment_check`. If it is not `true`, send nothing,
+   write nothing, and proceed to Step 0.5 as if no deployment URL had been
+   given.
 
 2. **Send one passive GET.** Run steps 2 and 2.5 as **one** `bash` script —
 shell variables do not survive between separate tool calls. The URL is
@@ -274,10 +283,10 @@ TLS & security-header posture" for the rationale.
 
 ```bash
 # a. Security headers — already in $HDR, no extra request.
-HSTS=$(grep -i '^strict-transport-security:' "$HDR" | head -1 | cut -d: -f2- | xargs)
-CSP=$(grep -i '^content-security-policy:' "$HDR" | head -1 | cut -d: -f2- | xargs)
-XFO=$(grep -i '^x-frame-options:' "$HDR" | head -1 | cut -d: -f2- | xargs)
-XCTO=$(grep -i '^x-content-type-options:' "$HDR" | head -1 | cut -d: -f2- | xargs)
+HSTS=$(grep -i '^strict-transport-security:' "$HDR" | head -1 | sed 's/^[^:]*:[[:space:]]*//; s/[[:space:]]*$//' | tr -d '\r')
+CSP=$(grep -i '^content-security-policy:' "$HDR" | head -1 | sed 's/^[^:]*:[[:space:]]*//; s/[[:space:]]*$//' | tr -d '\r')
+XFO=$(grep -i '^x-frame-options:' "$HDR" | head -1 | sed 's/^[^:]*:[[:space:]]*//; s/[[:space:]]*$//' | tr -d '\r')
+XCTO=$(grep -i '^x-content-type-options:' "$HDR" | head -1 | sed 's/^[^:]*:[[:space:]]*//; s/[[:space:]]*$//' | tr -d '\r')
 COOKIES=$(grep -i '^set-cookie:' "$HDR")
 
 HTTPS_ENFORCED=""
@@ -303,9 +312,9 @@ if [[ "$URL" == https://* ]]; then
   TLSLOG="{repo_path}/.security-review/.verify-tls.log"
   CERT_VERIFY_RESULT=$(curl -sL --max-redirs 5 --max-time 15 -o /dev/null \
     -w '%{ssl_verify_result}' -v "$URL" 2>"$TLSLOG")
-  TLS_LINE=$(grep -o 'SSL connection using [^\r]*' "$TLSLOG" | head -1)
+  TLS_LINE=$(grep -o 'SSL connection using .*' "$TLSLOG" | head -1 | tr -d '\r')
   TLS_VERSION=$(echo "$TLS_LINE" | sed -n 's/.*using \(TLSv[0-9.]*\).*/\1/p')
-  TLS_CIPHER=$(echo "$TLS_LINE" | sed -n 's/.* \/ \(.*\)/\1/p')
+  TLS_CIPHER=$(echo "$TLS_LINE" | awk -F' / ' '{print $2}')   # "TLSv1.3 / CIPHER / X25519 / …" → field 2
   CERT_EXPIRES=$(grep -i 'expire date:' "$TLSLOG" | head -1 | sed 's/.*expire date: *//')
   rm -f "$TLSLOG"
 
@@ -348,14 +357,12 @@ observed."
    `SKILL.md` → Dynamic Verification Tooling: Docker + Headless Browser for the full rationale and
    sandboxing rules; this is the execution recipe.
 
-   a. **Confirmation gate.** If `--yes` is not set, print the Verify
-      Deployment escalation prompt from `SKILL.md` → Browser-Based
-      Verification & PoC and wait for approval. If declined, or if
-      `playwright`/its Chromium binary is not installed, leave
-      `deployment-verification.json` exactly as step 4 wrote it, add
-      `"browser_escalation": "skipped — <reason>"`, and continue to Step
-      0.5. If `--yes` is set, print the one-line auto-confirm notice and
-      proceed.
+   a. **Approval — never prompt.** Proceed only if
+      `approvals.deployment_browser` is `true` (asked up front by the
+      orchestrator). If it is not, or if `playwright`/its Chromium binary is
+      not installed, leave `deployment-verification.json` exactly as step 4
+      wrote it, add `"browser_escalation": "skipped — <reason>"`, and continue
+      to Step 0.5.
 
    b. **Render and re-check:**
    ```python
@@ -1125,7 +1132,12 @@ inside_repo() {   # inside_repo <path> → true only for a real path under the r
 
 ### Confirmation gate before any Docker build/run
 
-The prompt names what will run and how it is contained. **A compose policy
+**You do not show this prompt.** The orchestrator shows it before dispatching
+Phase 5 (SKILL.md → Approvals) and passes the answer as `approvals.runtime`.
+If that is not `true`, set `runtime_status: RUNTIME_SKIPPED`, reason
+`user_confirmation_required`, for every eligible finding and continue without
+Docker. The text below is what the orchestrator shows; it names what will run
+and how it is contained. **A compose policy
 refusal (below) cannot be overridden — not by the prompt, not by `--yes`.**
 ```
 ⚠️  Runtime validation builds and runs untrusted code from this repository.
@@ -1137,9 +1149,8 @@ refusal (below) cannot be overridden — not by the prompt, not by `--yes`.**
      also load the app's pages.}
     Proceed? [y/N]:
 ```
-If the user does not confirm, set `runtime_status: RUNTIME_SKIPPED`, reason:
-`user_confirmation_required`, and continue without Docker. With `--yes`, print
-`⚠️  Running Docker against untrusted repo code (--yes)` and proceed.
+With `--yes` the orchestrator grants the approval and prints
+`⚠️  Running Docker against untrusted repo code (--yes)`.
 
 ### Critical rule: never reason about the host toolchain
 
@@ -1603,7 +1614,9 @@ Step 0.4) or, failing that, an owner-declared authenticated deployment. Either f
 enough to enter this section; each axis simply applies its own strict default
 when its source file is absent.
 
-When calibration is active, every confirmed finding gets **two** severity values:
+When calibration is active, every finding except a `MERGED` passthrough gets
+**two** severity values (Needs Review and False Positives entries too, so the
+report never mixes calibrated and uncalibrated severities):
 
 - `cvss_base_severity` — the technical severity assuming worst-case exposure.
   This is what Phase 4 already produces. Copy it through unchanged.
@@ -1615,8 +1628,11 @@ Context softens; it never sharpens.
 
 ### Step 1: Load the effective values
 
-Read each axis from its own source, independently. Neither file's absence
-blocks the other's axis from applying.
+**Compute these once, right after Step 0.4 and before the per-finding loop** —
+Step 5 (Boundary Gate) needs `AUTH_SOURCE` for every finding. Shell variables
+do not survive between tool calls, so the block writes them to
+`.calibration-state.json`; later steps read that file. Read each axis from its
+own source, independently. Neither file's absence blocks the other's axis.
 
 ```bash
 CTX={repo_path}/.security-review/context.json
@@ -1629,13 +1645,22 @@ P2={repo_path}/.security-review/phase2-architecture.json
 # Drift Check. The override wins: the less-safe reading applies.
 DEPLOY="public"
 [ -f "$CTX" ] && DEPLOY=$(jq -r '.drift_overrides.deployment_target // .deployment_target' "$CTX")
+# A "local" claim is only honored when Phase 2 ran and could cross-check it.
+[ -f "$P2" ] || DEPLOY="public"
 
-# Axis 2 source: a live gated result ALWAYS wins. Only when no live check ran,
-# fall back to an owner-declared authenticated deployment — and only if the
-# code backs it up (Phase 2 saw protected routes) and Phase 2 did not drop it.
+# Axis 2 source: a definite live result ALWAYS wins ("gated" → true;
+# "not_gated"/"waf_present" → false). Only when there is no live answer (no
+# check, or "inconclusive"), fall back to an owner-declared authenticated
+# deployment — and only if the code backs it up (Phase 2 saw protected routes)
+# and Phase 2 did not drop it. Never in PR mode (no live check, no auth map).
 AUTH="false"; AUTH_SOURCE="none"
-if [ -f "$DV" ]; then
-  [ "$(jq -r '.classification' "$DV")" = "gated" ] && { AUTH="true"; AUTH_SOURCE="live"; }
+LIVE=$([ -f "$DV" ] && jq -r '.classification // empty' "$DV")
+if [ "{pr_mode}" = "true" ]; then
+  :
+elif [ "$LIVE" = "gated" ]; then
+  AUTH="true"; AUTH_SOURCE="live"
+elif [ "$LIVE" = "not_gated" ] || [ "$LIVE" = "waf_present" ]; then
+  :
 elif [ -f "$CTX" ] \
   && [ "$(jq -r '.exposure' "$CTX")" = "public_authenticated" ] \
   && [ "$(jq -r '.drift_overrides.auth_declared == false' "$CTX")" != "true" ] \
@@ -1644,6 +1669,9 @@ elif [ -f "$CTX" ] \
   && [ "$(jq -r '(.auth_coverage.protected_patterns // []) | length' "$P2")" -gt 0 ]; then
   AUTH="true"; AUTH_SOURCE="owner_declared"
 fi
+jq -n --arg d "$DEPLOY" --arg a "$AUTH" --arg s "$AUTH_SOURCE" \
+  '{deployment_target:$d, auth_required_to_reach:($a=="true"), auth_gate_source:$s}' \
+  > {repo_path}/.security-review/.calibration-state.json
 # data_sensitivity is always "pii" — hardcoded, not read from either file
 ```
 
@@ -1692,9 +1720,11 @@ every finding, regardless of which optional flags are set):
 #### Axis 2: `auth_required_to_reach` (only for pre-auth findings **with a
 genuine network entry point**)
 
-Derived from `deployment-verification.json`'s `classification` (Step 0.4) —
-`true` only when `classification == "gated"`, never from a user-declared
-claim.
+Read from `.calibration-state.json` (Step 1). `true` when a live check
+classified the deployment `gated`, or — only when there is no definite live
+answer, never in PR mode — when the owner declared `public_authenticated` and
+Phase 2's code map backs it (`auth_gate_source: "owner_declared"`). A definite
+live `not_gated`/`waf_present` overrules the declaration.
 
 **This axis is not a blanket discount for every finding once a gate is
 detected.** It only softens a finding when *that specific finding* is
@@ -1705,13 +1735,18 @@ second, finer condition specific to this axis: the finding must still be a
 one:
 
 - **Eligible** (may get the −1 tier): the finding has `data_flow.entrypoint`
-  set, **and** Step 5 either didn't suppress it (`boundary_gate` absent, or
-  `entry_point_classification` came back `public`/`unknown`) or ran at
-  `medium` confidence and only capped it at `CONFIRMED_LOW_CONFIDENCE` rather
-  than suppressing it outright — the finding is still a live pre-auth claim,
-  just an uncertain one. A finding fully suppressed to `BOUNDARY_NOT_CROSSED`
-  never reaches Axis 2 as `CONFIRMED` in the first place, so there's nothing
-  left to soften.
+  set and Step 5 did not suppress or cap it (`boundary_gate` absent, or
+  `entry_point_classification` came back `public`/`unknown`). A finding fully
+  suppressed to `BOUNDARY_NOT_CROSSED` never reaches Axis 2 as `CONFIRMED`, so
+  there is nothing left to soften.
+- **Never twice:** a finding Step 5 capped to `CONFIRMED_LOW_CONFIDENCE` at
+  medium confidence has already been marked down for the gate; it gets no −1
+  on top.
+- **Owner-declared gate and public routes:** when `auth_gate_source` is
+  `owner_declared`, a finding whose `entry_point_classification` is `public`
+  is **not** eligible — the declared gate is the app's own login, and the code
+  says this route sits outside it. (A live `gated` result is different: it is
+  an edge gate in front of the whole site.)
 - **Not eligible** (never gets this tier, regardless of `auth_required_to_reach`):
   any finding with `data_flow: null` — a hardcoded secret, a weak crypto
   algorithm choice, a CI/CD YAML injection, a missing audit log, a missing
@@ -1752,7 +1787,7 @@ For each finding, capture WHY the severity changed so the report is auditable:
     "applied": true,
     "softeners": [
       {"axis": "deployment_target", "value": "local", "delta_tiers": -2},
-      {"axis": "auth_required_to_reach", "value": true, "delta_tiers": -1, "reason": "pre-auth finding gated by login (verified live via --verify-deployment)"}
+      {"axis": "auth_required_to_reach", "value": true, "delta_tiers": -1, "reason": "pre-auth finding gated by login (verified live via the --context deployment URL-deployment)"}
     ],
     "drift_overrides_applied": []
   }
@@ -1804,7 +1839,7 @@ and the other fields are absent.
 ## Output
 
 Both files below are built **incrementally** during the per-finding loop (see
-"Step 5, WRITE OUTPUTS" above), not assembled in memory and written once here.
+"item 7, WRITE OUTPUTS" above), not assembled in memory and written once here.
 By the time the loop ends, both are already complete — this section documents
 their final shape, not a new write step.
 
@@ -1953,6 +1988,7 @@ their final shape, not a new write step.
         "coverage_confidence": "high",
         "bypass_found": false,
         "outcome": "BOUNDARY_NOT_CROSSED",
+        "source": "live | owner_declared",
         "reason": "Entry point is behind high-confidence auth gate (authMiddleware + requireAdminRole). Vulnerability is real in code but not reachable by unauthenticated actors."
       },
       "false_positive_reason": null,

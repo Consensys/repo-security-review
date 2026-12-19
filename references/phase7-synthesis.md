@@ -24,7 +24,10 @@ keep the two duties separate in your own reasoning and in the output.
 > `{output_dir}/injection-attempts.json` (`injection_attempts` array).
 >
 > **Scope constraint**: Read only inside the repo paths in `--repos` and
-> `{output_dir}`; write only inside `{output_dir}`.
+> `{output_dir}`; write only inside `{output_dir}`. The one exception is the
+> append-only "Resolved by cross-repo synthesis" note (see
+> [Updating per-service reports](#3-updating-per-service-final-reportmd)), which
+> may also be appended to `{repo_path}/.security-review/final-report.md`.
 
 ## Model
 
@@ -46,12 +49,26 @@ Read the following files:
 For each repo (substituting its actual path):
   {repo_path}/.security-review/phase1-secrets.json
   {repo_path}/.security-review/phase2-architecture.json
+  {repo_path}/.security-review/phase3-cves.json             ← if present
   {repo_path}/.security-review/phase4-owasp.json
+  {repo_path}/.security-review/phase-llm-security.json      ← if present (Phase 4b ran)
   {repo_path}/.security-review/phase5-validated.json
+  {repo_path}/.security-review/context.json                 ← if present (--context)
+  {repo_path}/.security-review/deployment-verification.json ← if present
 ```
 
 If a per-repo file is absent (phase was skipped), note it in `coverage_notes`
 and continue — do not abort.
+
+**Per-service context never crosses services.** Each repo has its own
+`context.json` and `deployment-verification.json`. When reasoning about a
+service — its exposure, its contextual severity, whether a live check found it
+`gated`, or its deployment URL — read **that service's own** files only. Never
+apply one service's `exposure`, `deployment_url`, or live-check classification
+to another service: a `gated` result for `api-gateway` says nothing about
+whether `auth-service` is reachable, and one service's URL is not another's.
+Where a service has no such file, treat its deployment context as unknown —
+do not borrow a sibling's.
 
 **Vendor mode:** When `--vendor` is passed (multi-repo vendor audit), keep the
 cross-service analysis unchanged but frame `system-report.md` for a security
@@ -229,7 +246,8 @@ system-level findings with their own `SYS-XXX` id).
 
 ## Output
 
-Write two files:
+Write two files, then append the resolution note to affected per-service
+reports (step 3):
 
 ### 1. `{output_dir}/system-findings.json`
 
@@ -261,12 +279,33 @@ Write two files:
     "critical": 0,
     "high": 0,
     "medium": 0,
-    "low": 0
+    "low": 0,
+    "deferred_resolved": {
+      "confirmed": 0,
+      "confirmed_critical": 0,
+      "confirmed_high": 0,
+      "rejected": 0,
+      "needs_review": 0
+    }
   },
   "deferred_architecture_validations": [
     {
       "repo": "user-service",
+      "original_id": "A-007",
+      "title": "Internal admin API reachable from any pod",
+      "severity": "CRITICAL",
+      "contextual_severity": "HIGH",
+      "resolved_status": "CONFIRMED",
+      "verdict_reason": "infra-repo/k8s/netpol.yaml has no NetworkPolicy selecting user-service, and the namespace has no default-deny — any compromised pod can reach the unauthenticated admin API on :50051.",
+      "evidence": [
+        {"repo": "infra-repo", "source_file": "k8s/netpol.yaml", "detail": "no policy with podSelector app=user-service; no default-deny in namespace"}
+      ]
+    },
+    {
+      "repo": "user-service",
       "original_id": "A-011",
+      "title": "Internal service reachable without auth",
+      "severity": "HIGH",
       "resolved_status": "REJECTED",
       "verdict_reason": "infra-repo/k8s/netpol.yaml:L18 restricts ingress on this port to the api-gateway service account only — the internal service is not reachable from arbitrary pods as the Phase 2 finding assumed.",
       "evidence": [
@@ -276,6 +315,8 @@ Write two files:
     {
       "repo": "user-service",
       "original_id": "A-009",
+      "title": "Public exposure via load balancer",
+      "severity": "MEDIUM",
       "resolved_status": "NEEDS_REVIEW",
       "verdict_reason": "The claimed exposure depends on the cloud load balancer's listener configuration, which is not represented in any scanned repo — cannot confirm or reject from repo content alone.",
       "evidence": []
@@ -292,10 +333,26 @@ repo's `phase5-validated.json` had a `PENDING_CROSS_REPO_VALIDATION` finding —
 omit the key entirely only if no repo had one. `resolved_status` is always one
 of `CONFIRMED` / `REJECTED` / `NEEDS_REVIEW`, mirroring the report-tier
 vocabulary the rest of the pipeline uses (`CONFIRMED` maps to Phase 6's
-Confirmed tier, `REJECTED` to Rejected, `NEEDS_REVIEW` stays Needs Review —
-the per-repo `final-report.md`, written before this phase ran, will still
-show the old "pending" placeholder; this file and `system-report.md` are the
-authoritative resolved source).
+Confirmed tier, `REJECTED` to Rejected, `NEEDS_REVIEW` stays Needs Review).
+This file and `system-report.md` are the authoritative resolved source.
+
+Each entry carries:
+- `title` and `severity` — copied from the underlying finding in that repo's
+  `phase2-architecture.json` (the `CRITICAL | HIGH | MEDIUM | LOW` base
+  severity). Do not re-rate it here; if cross-repo evidence shows impact is
+  materially different, say so in `verdict_reason`.
+- `contextual_severity` — only when **that repo's own** `context.json` exists;
+  compute it exactly as Phase 6's Calibration Step would for that finding,
+  using that repo's context only (never a sibling's — see Inputs). Omit the
+  key otherwise. Never higher than `severity`.
+
+`summary.deferred_resolved` counts the entries by `resolved_status`;
+`confirmed_critical` / `confirmed_high` count CONFIRMED entries by their
+effective severity (`contextual_severity` if present, else `severity`).
+These are **not** added to `summary.total`/`critical`/… — those count only
+new `SYS-XXX` findings — but a CONFIRMED deferred finding is a confirmed,
+real vulnerability and must be surfaced as one in `system-report.md` (see the
+Executive Summary rule below).
 
 ### 2. `{output_dir}/system-report.md`
 
@@ -312,7 +369,11 @@ Drop the model-disclosure line and the detailed coverage narrative.
 ## Executive Summary
 
 {2–3 paragraphs: overall cross-service security posture, most critical systemic
-issue, and the single most impactful remediation step}
+issue, and the single most impactful remediation step. If any deferred
+architecture finding resolved to CONFIRMED at CRITICAL or HIGH effective
+severity, name each one here (repo, ID, title, severity) alongside the
+SYS-XXX findings — and state the count of CONFIRMED deferred findings — so a
+confirmed critical never appears only as a table row.}
 
 ---
 
@@ -355,14 +416,16 @@ issue, and the single most impactful remediation step}
 
 ## Deferred Architecture Findings — Resolved     ← omit entirely if deferred_architecture_validations is empty
 
-{One row per entry in `deferred_architecture_validations`. Each per-repo
-`final-report.md` still shows these as "pending cross-repo validation" — this
-table is the resolved answer.}
+{One row per entry in `deferred_architecture_validations`, CONFIRMED rows
+first, ordered by effective severity. This table is the resolved answer; each
+affected per-service `final-report.md` carries a short pointer note (see
+below).}
 
-| Repo | ID | Resolved | Reason |
-|------|----|----------|--------|
-| user-service | A-011 | REJECTED | `infra-repo/k8s/netpol.yaml:L18` restricts ingress to `api-gateway` only |
-| user-service | A-009 | NEEDS_REVIEW | Depends on cloud load-balancer listener config, not represented in any scanned repo |
+| Repo | ID | Severity | Resolved | Reason |
+|------|----|----------|----------|--------|
+| user-service | A-007 | CRITICAL (HIGH in context) | CONFIRMED | No NetworkPolicy selects `user-service` in `infra-repo/k8s/netpol.yaml`; no default-deny |
+| user-service | A-011 | HIGH | REJECTED | `infra-repo/k8s/netpol.yaml:L18` restricts ingress to `api-gateway` only |
+| user-service | A-009 | MEDIUM | NEEDS_REVIEW | Depends on cloud load-balancer listener config, not represented in any scanned repo |
 
 ---
 
@@ -379,6 +442,41 @@ Rules (parallel to Phase 6 default mode):
   phase was skipped; omit it entirely otherwise.
 - **Deferred Architecture Findings — Resolved** is included only when
   `deferred_architecture_validations` is non-empty; omit entirely otherwise.
+  Here a deferred finding shows `severity`, plus `contextual_severity` in
+  parentheses when present — the one place two severities appear.
+
+### 3. Updating per-service `final-report.md`
+
+Each service's `final-report.md` was written by Phase 6 before this phase ran
+and shows every deferred finding as `PENDING_CROSS_REPO_VALIDATION` in Needs
+Review. So the per-service report does not silently stay "pending", for every
+repo with at least one entry in `deferred_architecture_validations`
+**append** (never rewrite or edit existing content) the block below to the end
+of that service's report — `{output_dir}/{service-name}/final-report.md` and
+`{repo_path}/.security-review/final-report.md`, whichever exist:
+
+```markdown
+
+---
+
+## Resolved by cross-repo synthesis
+
+*Appended by Phase 7. Findings above marked `PENDING_CROSS_REPO_VALIDATION`
+were resolved using cross-repo context; this section supersedes those rows.
+Details and evidence: `system-report.md`.*
+
+| ID | Title | Final verdict | Severity |
+|----|-------|---------------|----------|
+| A-007 | Internal admin API reachable from any pod | CONFIRMED | CRITICAL (HIGH in context) |
+| A-011 | Internal service reachable without auth | REJECTED | HIGH |
+| A-009 | Public exposure via load balancer | NEEDS_REVIEW | MEDIUM |
+```
+
+Rules: one row per deferred entry for **that repo only**; append once (if
+a `## Resolved by cross-repo synthesis` heading is already present from an
+earlier run, replace only that trailing section, nothing above it); no
+evidence, attack scenarios, or other repos' details in this note — those stay
+in `system-report.md`.
 
 ## Quality Bar
 

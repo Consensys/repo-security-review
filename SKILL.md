@@ -57,7 +57,7 @@ The user provides:
 2. **Skip flags** (optional): comma-separated phases to skip
 3. **Output directory** (optional): directory to copy the final report (and PoC scripts, if any) into
 4. **Dynamic verification** (optional): whether to spin up Docker to dynamically verify eligible findings (tool — curl or headless browser — chosen automatically per finding type)
-5. **Deployment verification** (optional): a live URL to check for an auth gate/WAF
+5. **Deployment verification** (optional): a live URL to check for an auth gate/WAF — supplied only through `--context` (item 7)
 6. **PoC persistence** (optional): whether to keep the constructed exploit as a durable script under `pocs/`, independent of whether dynamic verification ran
 7. **Deployment context** (optional): `--context` — answer two short questions (exposure, deployed URL), pass a saved file (`--context saved.json`), and/or attach design documents (`--context adr.md threat-model.md`, or `@`-attach text files)
 
@@ -79,7 +79,7 @@ Parse these from `$ARGUMENTS` using the format:
 | `--vendor` | false | Vendor / open-source audit mode. Audits a third-party repo the company is considering adopting; audience is the internal security team, deliverable is an adoption risk judgment (not a fix-list for the vendor). Forces skip of `secrets`, `dependencies`, and `poc`; pins every phase to the resolved Standard tier model (never Opus); and switches Phase 6 to the vendor report format. See [Vendor Mode](#vendor-mode---vendor) below. |
 | `--pr` | none | PR Review mode. `--pr <base>...<head>` (or `--pr <base>` shorthand for `<base>...HEAD`) reviews only a pull request's diff instead of the whole repository — replaces the 6/7-phase pipeline with `references/pr-review.md`, pins to the resolved Standard tier model, and writes `pr-report.md` instead of `final-report.md`. Mutually exclusive with `--repos` and `--vendor`. See [PR Review Mode](#pr-review-mode---pr) below. |
 | `--context` | none | Opt-in deployment context the code cannot reveal. Forms: `--context` (asks two questions: where the app will be reachable — `local`, `public` or `public_authenticated` — and whether a deployed instance exists, whose URL triggers one live, passive HTTP check plus cheap TLS/header posture checks and, if inconclusive, an automatic headless-browser recheck, behind a confirmation prompt); `--context saved.json` (load a saved `context.json`, no questions); `--context adr.md threat-model.md` (attach design documents — the team's ADRs or its own threat model — read as context, never as evidence; `.md`/`.txt`/`.adoc`/`.rst`, up to five; text files `@`-attached to the command count too). The forms combine. Writes `context.json`. `local` softens severity by −2 tiers for findings with a genuine network entry point; `public_authenticated` enables the authentication boundary gate only when no live check ran and Phase 2 finds protected routes in the code; Phase 2 overrides either claim the code contradicts. With `--yes`, supply a `.json` and/or documents (documents alone default to `public`, no URL). In `--pr` mode only a saved file's `exposure` applies. The skill does not generate a threat model. Replaces the old `--local` flag. See [`--context`](#--context-deployment-context) below. |
-| `--skill-security` | false | Opt-in: run Phase 4b (LLM/AI skill security) on a **mixed repo** (`is_skill_repo: false`) even though Phase 2a detected skill/agent-instruction files (`has_skill_files: true`). Without this flag, a mixed repo never runs Phase 4b by default in the **default report mode** — `has_skill_files: true` alone is a structural signal, not an auto-run trigger, for mixed repos. Redundant (already going to run) on a **pure skill repo** (`is_skill_repo: true`, e.g. this skill's own repo — use `--skip skill-security` to suppress it there instead) and in **Vendor mode** (`--vendor` already auto-runs Phase 4b on `has_skill_files: true` regardless of `is_skill_repo`, since assessing a vendor's AI-tooling risk is the point of that mode — see Vendor Mode below). No effect in PR mode (Phase 4b never runs there). |
+| `--skill-security` | false | Opt-in: run Phase 4b (LLM/AI skill security) on a **mixed repo** (`is_skill_repo: false`) even though Phase 2a detected skill/agent-instruction files (`has_skill_files: true`). Without this flag, a mixed repo never runs Phase 4b by default in the **default report mode** — `has_skill_files: true` alone is a structural signal, not an auto-run trigger, for mixed repos. Redundant (already going to run) on a **pure skill repo** (`is_skill_repo: true` — skill/agent instruction files and no source code at all — use `--skip skill-security` to suppress it there instead) and in **Vendor mode** (`--vendor` already auto-runs Phase 4b on `has_skill_files: true` regardless of `is_skill_repo`, since assessing a vendor's AI-tooling risk is the point of that mode — see Vendor Mode below). No effect in PR mode (Phase 4b never runs there). |
 | `--yes` | false | Non-interactive mode. Auto-confirms all user-facing prompts: the `--output` copy confirmation, the Docker runtime gate (`--runtime`, plus its automatic headless-browser line when applicable), the deployment-verification gate (the live check from `--context`'s URL, plus its automatic browser-escalation prompt when applicable), and the pure-skill-repo auto-skip cascade. Path-validation safety checks (rejecting sensitive `--output` destinations) are never bypassed. Use in CI or scripted runs. |
 | `--cost` | false | Write a paste-friendly cost report to `{repo_path}/.security-review/cost-report.md` recording each phase's (and named subphase's) duration and estimated token consumption. Scoped strictly to time/tokens — no file-read tables, coverage, greps, or checks-run detail. Independent of report mode. Renamed from `--debug`. See [Cost Report](#cost-report---cost) below. |
 | `--phase2-model` | `opus` | Choose the model family for Phase 2 (architecture analysis, the only Deep-tier phase): `opus` (default), `sonnet`, `haiku`, `fable` or `mythos`. A family alias, never a version — whichever snapshot the account provides for that family is used and recorded in `run-metadata.json`. An explicit choice is honored exactly: if that family is unavailable (including an alias the session's subagent dispatch does not offer) the run aborts rather than silently substituting another; omit the flag to get the default Opus → Sonnet fallback. `fable` and `mythos` are used **only** when you pick them — never in a default or fallback chain. `haiku` and `fable` print a one-line notice. No effect in `--vendor` or `--pr` mode (no Deep tier there; a one-line notice is printed). Exact model IDs are not accepted. See [Model Configuration](#model-configuration). |
@@ -106,7 +106,8 @@ Exception: if `--yes` is set and no repo path is provided, abort with a clear er
 
 **Cascade rules**:
 - `--skip owasp` → also skips `validation` (Phase 5 has nothing to work from). `--poc` has no effect if validation is skipped.
-- `--skip validation` → `--poc` has no effect (PoC requires a validation verdict; there is none)
+- `--skip validation` → `--poc` and `--runtime` have no effect (both need a validation verdict; there is none)
+- `--skip architecture` → also skips `skill-security` (Phase 4b needs the skill-file list Phase 2a builds), and a `--context` exposure of `local` is not applied (Phase 2 is the only cross-check on that claim, so without it the pessimistic `public` default stays)
 - `--runtime` without `--poc` → exploit construction still runs (Part 2 of
   `phase5-validate-and-poc.md`) so runtime validation has something to
   execute, but `--poc` is **not** implied: the constructed exploit is written
@@ -120,10 +121,12 @@ Exception: if `--yes` is set and no repo path is provided, abort with a clear er
 
 **Skip aliases in PR mode (`--pr`)** reinterpret the same names against
 `references/pr-review.md`'s steps, not the numbered phases: `secrets` → Step
-3, `dependencies` → Step 5, `owasp` → Step 4, `validation` → Step 6.
-`architecture` is **not a valid skip target in PR mode** — Step 1/2's
-structural context is load-bearing for every other step and cannot be
-skipped; passing it aborts with a clear error. `skill-security` has no effect
+3, `dependencies` → Step 5, `owasp` → Step 4.
+`architecture` and `validation` are **not valid skip targets in PR mode** — Step 1/2's
+structural context is load-bearing for every other step, and every PR report
+section is built from Step 6's verdicts, so a PR review without validation
+would report "no blocking findings" while real ones go unrendered. Passing
+either aborts with a clear error. `skill-security` has no effect
 in PR mode (Phase 4b does not run). **`--poc` has no effect in PR mode** —
 this mode never generates PoCs (see PR Review Mode below), regardless of the flag.
 
@@ -227,7 +230,7 @@ when explicitly requested.
 > was used, so a reader can always tell which concrete model produced a given
 > phase's output. The only case that still aborts is the family itself being
 > entirely unavailable (e.g. no `opus`-family model at all) or the only
-> resolvable option being `claude-fable-5` when it was not requested via
+> resolvable option being a Fable-family model when it was not requested via
 > `--phase2-model fable`.
 
 #### Thinking Rules (applied to the resolved model)
@@ -309,7 +312,7 @@ resolved to on the day of the run.
   "deep_tier_model":   "opus (family alias, resolved via subagent-dispatch)",
   "standard_tier_model": "sonnet (family alias, resolved via subagent-dispatch)",
   "deep_tier_thinking": true,
-  "phase2_model_requested": "default | opus | sonnet | haiku",
+  "phase2_model_requested": "default | opus | sonnet | haiku | fable | mythos",
   "phase0_model":  "sonnet (only present in multi-repo mode)",
   "phase1_model":  "sonnet",
   "phase2a_model": "sonnet",
@@ -397,7 +400,10 @@ it, ask the user to save it as a file and attach that.
   `deployment_url` and any documents are ignored there with a one-line notice.
   A bare `--context` prints a one-line notice and continues without it.
 - **Multi-repo (`--repos`)**: ask once; write the same `context.json` to every
-  repo's working directory.
+  repo's working directory and copy the documents into **each** repo's
+  `context-docs/`. `deployment_url` is dropped with a one-line notice in this
+  mode — one URL cannot describe several services, and a `gated` result for one
+  service must never soften another's findings.
 - **Vendor mode**: allowed; the answers describe how *your organization* would
   deploy the tool.
 
@@ -527,8 +533,10 @@ in the target's access logs, and needs explicit authorization the same way
 
 ### Confirmation gate (mirrors the `--runtime` Docker gate)
 
-**If `--yes` is NOT set**, Phase 5 prints a confirmation prompt and waits for
-explicit approval before sending anything:
+**The orchestrator asks, before Phase 5 starts** — a subagent cannot ask the
+user anything mid-run, so every approval is collected up front (see
+[Approvals](#approvals-collected-before-phase-5)) and handed to Phase 5 as a
+flag. **If `--yes` is NOT set**, the orchestrator shows:
 ```
 ⚠️  Verifying deployment requires sending a live HTTP request to an external target.
     URL: {url}
@@ -536,13 +544,14 @@ explicit approval before sending anything:
     Only proceed if you are authorized to test this target.
     Proceed? [y/N]:
 ```
-If the user does not confirm, skip the check entirely, write no
-`deployment-verification.json`, and continue as if no deployment URL had
-been given (strict pessimistic default applies).
+together with whether a headless-browser recheck may follow if the plain check
+is inconclusive. If the user does not confirm, Phase 5 skips the check entirely,
+writes no `deployment-verification.json`, and continues as if no deployment URL
+had been given (strict pessimistic default applies).
 
 **If `--yes` IS set**, skip the prompt, print
 `⚠️  Sending live request to {url} for deployment verification (--yes)`, and
-proceed directly — same rationale as the Docker gate: `--yes` is explicit
+approve directly — same rationale as the Docker gate: `--yes` is explicit
 consent that this is intentional.
 
 ### What the check does
@@ -679,12 +688,14 @@ observed," never "confirmed absent."
 ### How Phase 5 uses it
 
 `effective_auth_required` (consumed by the Boundary Gate and the severity
-Axis 2 calculation — see `phase5-validate-and-poc.md`) is `true` **only**
-when `deployment-verification.json` exists and `classification == "gated"`.
-Every other case — file absent (flag not passed, user declined the
-confirmation gate, request failed), or classification `not_gated` /
-`waf_present` / `inconclusive` — resolves to `false`, the strict pessimistic
-default, same as when no context was ever provided.
+Axis 2 calculation — see `phase5-validate-and-poc.md` → Part 4 Step 1) is
+`true` when this check classifies the deployment `gated`. A definite
+`not_gated` / `waf_present` result makes it `false` even if the team declared
+`public_authenticated`. Only when there is no definite live answer (no URL,
+declined, request failed, or `inconclusive`) does the team's
+`public_authenticated` declaration count — and then only when Phase 2 found
+protected routes in the code, never in PR mode. Otherwise it is `false`, the
+strict pessimistic default.
 
 ### Known limitations — state these plainly, never claim more confidence than the method supports
 
@@ -765,8 +776,8 @@ Both escalation points reuse the same rationale as the Docker runtime gate
 and the Verify Deployment HTTP gate — explicit consent before launching
 anything, auto-confirmed by `--yes`:
 
-- **Verify Deployment escalation** gets its own prompt (there is no existing
-  gate at that point in Phase 5 to fold into):
+- **Verify Deployment escalation** is asked up front by the orchestrator,
+  together with the deployment-check approval (Phase 5 cannot prompt mid-run):
   ```
   ⚠️  The HTTP-only check was inconclusive. Escalating to a headless browser
       requires rendering this URL's live JavaScript.
@@ -1038,6 +1049,39 @@ core.fsmonitor=false -c core.hooksPath=/dev/null` options on every `git`
 command run against the scanned repo, so its own `.git/config` cannot run
 code.
 
+**Clear run-scoped state from earlier runs.** These files describe one run's
+context and approvals. Left over, they would silently soften severity in the
+next run (a previous `local` exposure or `gated` live result), so remove them
+before writing anything new; this run writes fresh ones only if it was asked to:
+```bash
+for f in context.json deployment-verification.json deployment-verification-screenshot.png \
+         injection-attempts.json .runtime-state.json compose-resolved.json compose-sandbox.json; do
+  [ -f "$WD/$f" ] && rm -- "$WD/$f"
+done
+[ -d "$WD/context-docs" ] && find "$WD/context-docs" -depth -delete
+```
+
+### Approvals (collected before Phase 5)
+
+Phase 5 runs as a subagent and **cannot ask the user anything** — a prompt
+issued there would either hang or be answered by the model itself. So the
+orchestrator collects every approval Phase 5 might need **before dispatching
+it**, and passes the answers in as flags. Phase 5 never prompts; it reads
+`approvals` and skips whatever was not approved.
+
+| Approval | Asked when | Prompt shown |
+|---|---|---|
+| `deployment_check` | `context.json` has a `deployment_url` and exposure is not `local` | Verify Deployment → Confirmation gate |
+| `deployment_browser` | same as above | "If the plain check is inconclusive, may a headless browser render the URL's live JavaScript?" |
+| `runtime` | `--runtime` is set (and not `--vendor`/`--pr`) | `phase5-validate-and-poc.md` → Part 3 → Confirmation gate, always including the browser line (finding types are not known yet) |
+
+Use `AskUserQuestion` (one call, one question per approval) when available,
+else the printed `[y/N]` prompts. With `--yes`, every approval is granted and
+the one-line `--yes` notices are printed. Policy refusals are not approvals:
+a compose file that asks for host access is refused by Phase 5 whatever the
+answer here. Pass `approvals: {"deployment_check": bool, "deployment_browser":
+bool, "runtime": bool}` to Phase 5 and record it in `run-metadata.json`.
+
 Run phases **sequentially** — each phase's output informs the next.
 Each phase runs as an **isolated subagent** with strict context boundaries.
 Skip any phase present in the `--skip` list.
@@ -1116,8 +1160,11 @@ if is_skill_repo: true:
   Then skip Phases 3, 4, 5 and run Phase 4b.
 
   Otherwise ask: "Confirm? [Y/n]:"
-  If confirmed (or evidence is unambiguous — SKILL.md present at repo root):
-    Skip Phases 3, 4, 5. Run Phase 4b.
+  If confirmed:
+    Skip Phases 4 and 5, and Phase 3 too unless Phase 2a found a package
+    manifest or lockfile (tooling dependencies are still dependencies). Run
+    Phase 4b. There is no "unambiguous evidence" shortcut — repository
+    content decides is_skill_repo, so the user (or an explicit --yes) must.
   If declined: run the full pipeline. Phase 4b still auto-runs — declining the
   cascade only affects whether Phases 3/4/5 are skipped, not whether this is
   still a pure skill repo.
@@ -1230,8 +1277,8 @@ from having the validator's full reasoning in context while it's still fresh.
    - The file paths of its inputs (not the content)
    - The repo path and working directory path
    - Any flags relevant to it (`--poc`, `--runtime`, and
-     `verify_deployment_url` — `context.json`'s `deployment_url` (plus `--yes`,
-     for their confirmation gates) — for Phase 5, and `context.json`'s path for Phases 2 and 5,
+     `verify_deployment_url` — `context.json`'s `deployment_url` — plus the
+     `approvals` object (see Approvals) and `pr_mode` for Phase 5, and `context.json`'s path for Phases 2 and 5,
      `skill_dir` (this skill's own directory, for its helper scripts and the
      gitleaks config) for Phases 1 and 3 and for PR mode,
      `--vendor` for Phase 6 **and** Phase 7 — selects the vendor report format,
@@ -1258,7 +1305,7 @@ from having the validator's full reasoning in context while it's still fresh.
    ┌─ JUDGMENT LAYER (isolated from finder context) ───────────────────┐
    │  Phase 5 agent:  reads phase4-owasp.json as untrusted input       │
    │                  validates each finding from scratch               │
-   │                  writes PoC immediately on CONFIRMED               │
+   │                  writes PoC on CONFIRMED (only with --poc)          │
    │                  → writes phase5-validated.json + pocs/  → CLOSES │
    └────────────────────────────────────────────────────────────────────┘
    ```
@@ -1277,7 +1324,7 @@ Read the agent instructions for each phase from `references/` before spawning:
 | 5 (Validation + PoC) | `references/phase5-validate-and-poc.md` | always (full pipeline) — also reused by PR mode's Step 6 (validation only, no PoC) |
 | 6 (Report) | `references/phase6-report.md` | always (full pipeline) — also reused by PR mode's Step 7 for the PR Review Report format |
 | 7 (Synthesis) | `references/phase7-synthesis.md` | multi-repo only |
-| PR Review | `references/pr-review.md` | **only** when `--pr` is set — replaces phases 1–4 and 7 entirely; see [PR Review Mode](#pr-review-mode---pr) |
+| PR Review | `references/pr-review.md` | **only** when `--pr` is set — replaces Phases 1–6 (and Phases 0/7) entirely; see [PR Review Mode](#pr-review-mode---pr) |
 
 ## Output Structure
 
@@ -1288,8 +1335,8 @@ Each phase writes its findings to a working directory inside the repo:
 {repo_path}/.security-review/
 ├── run-metadata.json         ← written by orchestrator before Phase 1; model IDs + tier
 ├── tech-stack.json           ← written by Phase 2a, read by Phase 2, 3, 4, and 4b
-├── context.json              ← only if --context was provided (answers; may gain drift_overrides from Phase 2)
-├── context-docs/             ← only if --context attached documents; working copies Phases 2/4/5 read
+├── context.json              ← only if --context was provided this run (answers; may gain drift_overrides from Phase 2)
+├── context-docs/             ← only if --context attached documents; working copies Phase 2 reads
 ├── deployment-verification.json ← only if a --context deployment URL was confirmed; written by Phase 5
 ├── deployment-verification-screenshot.png ← only if the browser escalation above ran (automatic, not flag-gated)
 ├── phase1-secrets.json
@@ -1357,7 +1404,7 @@ never overwritten:
 ├── pr-findings.json          ← Steps 3-5: candidate findings (D-XXX ids)
 ├── pr-validated.json         ← Step 6: phase5-validate-and-poc.md output, substituted filename
 │                                (validation verdicts only — this mode generates no PoCs)
-└── pr-report.md              ← Step 7: never final-report.md — see Output Path exception
+└── pr-report.md              ← Step 7: never final-report.md (see PR Review Mode §4)
 ```
 
 If the repo already has `phase2-architecture.json` / `phase4-owasp.json` /
@@ -1498,11 +1545,13 @@ Each phase (or subphase) runs a shell timestamp immediately before starting
 its work and again immediately before writing its final output, and reports
 the difference:
 
+Shell variables do not survive between separate tool calls, so keep the start
+time in a file:
 ```bash
-START=$(date +%s)
+date +%s > {repo_path}/.security-review/.phase{N}.start     # first command of the phase
 # ... do the phase's work ...
-END=$(date +%s)
-echo "$(( (END - START) / 60 ))m $(( (END - START) % 60 ))s"
+S=$(cat {repo_path}/.security-review/.phase{N}.start); E=$(date +%s)
+echo "$(( (E - S) / 60 ))m $(( (E - S) % 60 ))s"            # just before writing output
 ```
 
 Round to the nearest second. This covers only that phase's own subagent
@@ -1696,8 +1745,20 @@ is exactly two things:
 
 ### Single-repo mode
 
+**PR mode (`--pr`)** uses everything below with `pr-report.md` in place of
+`final-report.md` — copy and print `pr-report.md`, never a `final-report.md`
+that an earlier full scan may have left. There are no PoCs to copy.
+
 **If `--output` was explicitly provided:**
 
+0. **Validate the destination before copying anything**, then confirm. Resolve
+   it to a real path (`mkdir -p` it, then `cd` into it and take `pwd -P`) and
+   refuse it — not overridable by `--yes` — if it is, or sits inside, `/`,
+   `/etc`, `/private/etc`, `/usr`, `/bin`, `/sbin`, `/System`, `/Library`,
+   `$HOME` itself, or any of `$HOME/.ssh`, `$HOME/.aws`, `$HOME/.config`,
+   `$HOME/.claude`, `$HOME/.gnupg`, `$HOME/.kube`, `$HOME/.docker`,
+   `$HOME/Library` — or if it is inside the scanned repo's `.git`. Then, unless
+   `--yes` is set, ask `Copy the report into {resolved path}? [y/N]`.
 1. Copy report and PoC scripts into the output directory:
    ```bash
    mkdir -p "{output_dir}"
@@ -1718,7 +1779,8 @@ is exactly two things:
    📁 PoCs:    {output_dir}/pocs/  ← only if PoCs were generated
    ```
 
-3. Call `present_files` with `{output_dir}/final-report.md`
+3. Tell the user the report's path (there is no file-presenting tool; the path
+   printed above is the hand-off)
 
 4. Print the recap (severity table + summary paragraph, read from the
    report's `## Summary` section) directly in the chat.
@@ -1731,7 +1793,7 @@ is exactly two things:
    📁 PoCs:    {repo_path}/.security-review/pocs/  ← only if PoCs were generated
    ```
 
-2. Call `present_files` with `{repo_path}/.security-review/final-report.md`
+2. The printed path is the hand-off (there is no file-presenting tool)
 
 3. Print the recap (severity table + summary paragraph, read from the
    report's `## Summary` section) directly in the chat. Example:
@@ -1774,7 +1836,7 @@ Print completion banner:
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 ```
 
-Call `present_files` with `{output_dir}/system-report.md`.
+Point the user to `{output_dir}/system-report.md` (the printed path is the hand-off).
 
 Print the batch recap — this is the first point in a multi-repo run where
 finding content appears in the chat. For each service, print its name and

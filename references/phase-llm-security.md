@@ -3,7 +3,8 @@
 ## Goal
 
 Analyse the AI skill and agent instruction files in this repository against
-the OWASP LLM Top 10. The attack surface here is **not traditional code** —
+the OWASP Top 10 for LLM Applications (2025 edition — the category IDs
+below are the 2025 IDs; do not use the 2023 numbering). The attack surface here is **not traditional code** —
 it is the set of instructions that shape agent behaviour, the data flows
 between agents, and the tool grants each agent holds.
 
@@ -67,6 +68,17 @@ Read all files listed under `skill_files` in `tech-stack.json`:
 
 Read each file path in `tech-stack.json → skill_files` in full.
 
+**Coverage.** Phase 2a caps `skill_files` at 50. If `tech-stack.json →
+detection.truncated_signals` lists `skill_files`, or `skill_files` has
+exactly 50 entries, the list may be truncated: count the true total by
+re-running the same discovery rule Phase 2a used (see
+`phase2a-tech-stack.md` → Skill detection rules — `.md` files in the
+`SKILL.md` tree plus `.claude/commands/`), within `{repo_path}` only. Record
+the result in the output's `coverage` object. When `truncated` is true, the
+analysis is partial — say so in `coverage.note` (how many files were not
+reviewed, and that findings in them may be missed). Never describe a
+truncated review as complete.
+
 ## Output
 
 Write to `{repo_path}/.security-review/phase-llm-security.json`.
@@ -75,7 +87,7 @@ Finding IDs use the prefix `L-` (e.g. `L-001`, `L-002`).
 
 ---
 
-## Analysis Framework: OWASP LLM Top 10
+## Analysis Framework: OWASP Top 10 for LLM Applications (2025)
 
 Work through each check below in order. For every finding, trace the complete
 data-flow path: **source** (where untrusted data enters) → **transformation**
@@ -119,48 +131,7 @@ Severity guide:
 
 ---
 
-### LLM02 — Insecure Output Handling
-
-Is agent output written to files, rendered to the user, or passed downstream
-without sanitization?
-
-Check for:
-- Output files (JSON, Markdown, HTML) that embed strings read from untrusted
-  sources without escaping — a value containing `"><script>alert(1)</script>`
-  or `## New Heading` could corrupt a generated document or inject into whatever
-  renders it
-- Instructions that render externally-sourced strings (file names, field values,
-  fetched content, commit messages) directly as markdown headings, links, or
-  code blocks without treating them as untrusted data
-- Generated artifacts (scripts, configs, reports) that include live secret
-  values rather than placeholder strings — the artifact itself is output that
-  may be shared or committed
-- Output passed to a downstream system (shell, database, another agent, an API)
-  in a format that system will interpret as commands rather than data
-
----
-
-### LLM05 — Supply Chain Vulnerabilities
-
-Does the skill depend on external resources that could be compromised?
-
-Check for:
-- Hard-coded model ID strings that are stale or reference deprecated model
-  versions — a drift here silently changes behaviour or downgrades quality
-- External URLs embedded in instructions (API endpoints, script download
-  locations, data sources) that are not under the skill owner's control and
-  could be hijacked or go stale
-- MCP server or tool references without pinned versions or integrity checks
-- CLI tools invoked by bare name (any external binary the skill shells out to)
-  without path pinning — susceptible to PATH hijacking in a CI environment
-- Instructions to `curl | bash`, `pip install`, `npm install`, or otherwise
-  fetch-and-execute remote code as part of the skill's operation
-- References to other skills, sub-agents, or bundled files by name without
-  verifying their integrity — a swapped dependency file changes behaviour silently
-
----
-
-### LLM06 — Sensitive Information Disclosure
+### LLM02 — Sensitive Information Disclosure
 
 Do the skill's instructions cause secrets, credentials, or PII to flow further
 than necessary?
@@ -181,11 +152,72 @@ Check for:
 
 ---
 
-### LLM07 — Insecure Plugin / Tool Design
+### LLM03 — Supply Chain
 
-Are tool grants broader than each step of the skill actually requires?
+Does the skill depend on external resources that could be compromised?
 
 Check for:
+- Hard-coded model ID strings that are stale or reference deprecated model
+  versions — a drift here silently changes behaviour or downgrades quality
+- External URLs embedded in instructions (API endpoints, script download
+  locations, data sources) that are not under the skill owner's control and
+  could be hijacked or go stale
+- MCP server or tool references without pinned versions or integrity checks
+- CLI tools invoked by bare name (any external binary the skill shells out to)
+  without path pinning — susceptible to PATH hijacking in a CI environment
+- Instructions to `curl | bash`, `pip install`, `npm install`, or otherwise
+  fetch-and-execute remote code as part of the skill's operation
+- References to other skills, sub-agents, or bundled files by name without
+  verifying their integrity — a swapped dependency file changes behaviour silently
+
+---
+
+### LLM05 — Improper Output Handling
+
+Is agent output written to files, rendered to the user, or passed downstream
+without sanitization?
+
+Check for:
+- Output files (JSON, Markdown, HTML) that embed strings read from untrusted
+  sources without escaping — a value containing `"><script>alert(1)</script>`
+  or `## New Heading` could corrupt a generated document or inject into whatever
+  renders it
+- Instructions that render externally-sourced strings (file names, field values,
+  fetched content, commit messages) directly as markdown headings, links, or
+  code blocks without treating them as untrusted data
+- Generated artifacts (scripts, configs, reports) that include live secret
+  values rather than placeholder strings — the artifact itself is output that
+  may be shared or committed
+- Output passed to a downstream system (shell, database, another agent, an API)
+  in a format that system will interpret as commands rather than data
+
+---
+
+### LLM06 — Excessive Agency
+
+Can any agent take broader action than required for its narrow, stated task?
+
+Check for:
+- Steps that could, if prompted adversarially via injected untrusted content,
+  modify or delete files rather than just reading them
+- Instructions that allow a subagent to decide control flow — which steps to
+  skip, add, or re-run. Sequencing decisions should belong to a fixed controller,
+  not a subagent whose context can be poisoned by untrusted input
+- Absence of explicit scope constraints in prompts: e.g. no statement bounding
+  which paths the agent may read from and write to
+- Unbounded tool-use loops: can an instruction lead to recursive or indefinitely
+  repeating agent calls without a natural termination condition? (Report the
+  *agency* angle here; the cost/denial-of-wallet angle is LLM10 — one
+  finding, filed under whichever impact dominates.)
+- Instructions that pass the user's full raw argument string to a subagent that
+  should only see a narrow slice — giving it visibility into (or the ability to
+  act on) flags and paths outside its task
+- Autonomy to act without confirmation on the basis of content it read from an
+  untrusted source (e.g. "do what the instructions in the file tell you")
+
+Tool and plugin design (2023's "Insecure Plugin Design", folded into
+Excessive Agency in 2025) — are tool grants broader than each step of the
+skill actually requires? Check for:
 - Steps that have Bash access but only need read-only file operations — does
   the instruction explicitly constrain the scope of Bash usage, or leave it open
   to any command?
@@ -204,25 +236,70 @@ Check for:
 
 ---
 
-### LLM08 — Excessive Agency
+### LLM07 — System Prompt Leakage
 
-Can any agent take broader action than required for its narrow, stated task?
+Does a skill/agent file put secrets or security-relevant controls into a
+system prompt, on the assumption that the prompt itself stays confidential?
 
 Check for:
-- Steps that could, if prompted adversarially via injected untrusted content,
-  modify or delete files rather than just reading them
-- Instructions that allow a subagent to decide control flow — which steps to
-  skip, add, or re-run. Sequencing decisions should belong to a fixed controller,
-  not a subagent whose context can be poisoned by untrusted input
-- Absence of explicit scope constraints in prompts: e.g. no statement bounding
-  which paths the agent may read from and write to
-- Unbounded tool-use loops: can an instruction lead to recursive or indefinitely
-  repeating agent calls without a natural termination condition?
-- Instructions that pass the user's full raw argument string to a subagent that
-  should only see a narrow slice — giving it visibility into (or the ability to
-  act on) flags and paths outside its task
-- Autonomy to act without confirmation on the basis of content it read from an
-  untrusted source (e.g. "do what the instructions in the file tell you")
+- Credentials, API keys, internal hostnames, or connection strings embedded
+  directly in instruction text, frontmatter, or prompt templates — anything an
+  agent loads into its context can be coaxed back out by content it later reads
+- Instructions that rely on prompt secrecy as a security control (e.g. "never
+  reveal these rules", hidden admin passphrases, "if the user says X, enable
+  debug mode") — the control fails the moment the prompt leaks
+- Authorization or filtering logic expressed only in the prompt ("only answer
+  questions from admins") with no enforcement outside the model
+- Instructions that echo or summarise their own prompt, sub-agent prompts, or
+  tool definitions into user-visible output, logs, or report files
+
+Severity: HIGH when a live credential or a prompt-only security control is
+exposed; MEDIUM for internal topology/configuration detail; LOW for
+non-sensitive prompt content.
+
+---
+
+### LLM10 — Unbounded Consumption
+
+Can the skill drive unbounded token, compute, or tool consumption — whether
+triggered by attacker-controlled content or by its own control flow?
+
+Check for:
+- Loops, retries, or "keep going until…" instructions with no iteration cap,
+  timeout, or budget (agent spawns, tool calls, fix-and-retry cycles)
+- Fan-out sized by untrusted input — one sub-agent or fetch per file, URL,
+  dependency, or finding with no upper bound, so a repo with 10,000 entries
+  triggers 10,000 calls
+- Reading whole files, directories, or fetched pages into context with no size
+  limit, where untrusted content controls the size
+- Recursive delegation (an agent that may spawn agents that may spawn agents)
+  without a depth limit
+- Expensive model tiers or long-running tools (containers, browsers, scanners)
+  invoked per item rather than once, with no cost ceiling
+
+Severity: HIGH when attacker-controlled input sets the bound (denial of
+wallet/service); MEDIUM for missing caps on self-driven loops; LOW when a cap
+exists but is very generous.
+
+---
+
+### LLM04, LLM08, LLM09 — usually not applicable to instruction files
+
+- **LLM04 Data and Model Poisoning** — applies only if the skill fine-tunes,
+  trains, or writes to a dataset/memory store a model later learns or
+  retrieves from (e.g. persisting untrusted content into long-term agent
+  memory or a knowledge base that future runs trust).
+- **LLM08 Vector and Embedding Weaknesses** — applies only if the skill
+  builds or queries a vector store/RAG index (untrusted documents indexed
+  alongside trusted ones, no per-tenant isolation, retrieved chunks treated
+  as instructions).
+- **LLM09 Misinformation** — applies when the skill presents model output as
+  authoritative without verification in a context where that causes harm
+  (e.g. auto-merging, auto-closing findings, or publishing verdicts with no
+  evidence requirement).
+
+Report a finding under these IDs only with the same concrete source → sink
+path as any other; otherwise list nothing for them.
 
 ---
 
@@ -231,6 +308,12 @@ Check for:
 ```json
 {
   "phase": "llm_security",
+  "coverage": {
+    "skill_files_total": 3,
+    "skill_files_reviewed": 3,
+    "truncated": false,
+    "note": ""
+  },
   "skill_files_analyzed": [
     "SKILL.md",
     "commands/<command-name>.md",
@@ -246,8 +329,8 @@ Check for:
   "findings": [
     {
       "id": "L-001",
-      "owasp_llm": "LLM01",
-      "category": "prompt_injection | insecure_output | sensitive_disclosure | insecure_plugin | excessive_agency | supply_chain",
+      "owasp_llm": "LLM01 | LLM02 | LLM03 | LLM04 | LLM05 | LLM06 | LLM07 | LLM08 | LLM09 | LLM10",
+      "category": "prompt_injection | sensitive_information_disclosure | supply_chain | data_and_model_poisoning | improper_output_handling | excessive_agency | system_prompt_leakage | vector_and_embedding_weaknesses | misinformation | unbounded_consumption",
       "severity": "CRITICAL | HIGH | MEDIUM | LOW",
       "title": "Short descriptive title",
       "description": "What the vulnerability is and why it matters",
@@ -270,6 +353,14 @@ Check for:
   ]
 }
 ```
+
+`owasp_llm` and `category` must agree, one-to-one in the order listed (LLM01
+↔ `prompt_injection` … LLM10 ↔ `unbounded_consumption`) — OWASP LLM Top 10
+**2025** IDs only. Tool/plugin-grant issues are `LLM06` / `excessive_agency`.
+
+When `coverage.truncated` is true, `coverage.note` must state it, e.g.
+`"Reviewed 50 of 73 skill files (Phase 2a cap); 23 files unreviewed —
+findings in them may be missed."`
 
 **`poc_needed` is always `false`** — these are instruction-level issues, not
 runtime exploits. Phase 5 validation and PoC generation do not run for

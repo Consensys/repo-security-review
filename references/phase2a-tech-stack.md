@@ -86,10 +86,12 @@ ls -la {repo_path}
 
 # Find all package/manifest files
 find {repo_path} -maxdepth 4 \( \
-  -name "package.json" -o -name "package-lock.json" -o -name "yarn.lock" \
-  -o -name "requirements.txt" -o -name "Pipfile" -o -name "pyproject.toml" \
+  -name "package.json" -o -name "package-lock.json" -o -name "npm-shrinkwrap.json" \
+  -o -name "yarn.lock" -o -name "pnpm-lock.yaml" \
+  -o -name "requirements*.txt" -o -name "Pipfile" -o -name "pyproject.toml" \
   -o -name "go.mod" -o -name "Cargo.toml" -o -name "pom.xml" \
-  -o -name "build.gradle" -o -name "Gemfile" -o -name "composer.json" \
+  -o -name "build.gradle" -o -name "build.gradle.kts" \
+  -o -name "Gemfile" -o -name "composer.json" \
 \) -not -path "*/node_modules/*" -not -path "*/.git/*"
 
 # Check for Docker
@@ -236,6 +238,14 @@ non-production surfaces before running full validation).
 | `demo` | `medium` | Directories `demo/`, `demos/` |
 | `ambiguous` | — | `scripts/`, `tools/`, `hack/` — may contain production deployment or build tooling; record as ambiguous with a reason |
 
+**`ambiguous` means "treat as production".** Ambiguous paths go in
+`surface_map.ambiguous` (never in `surface_map.non_production`) and are
+recorded for the reader's information only; every downstream
+gate (Phase 4 annotation, Phase 5 non-production gating) must handle files
+matching it exactly as production code — full checks, no severity downgrade,
+no skipped validation. Only the `test`, `fixture`, `example`, and `demo`
+categories mark a surface as non-production.
+
 **Overall `classification_confidence`:**
 - **`high`**: project has a clear production/test separation with standard naming — test file conventions confirmed (e.g. `*_test.go` files found, or `__tests__/` directory with `.spec.ts` files)
 - **`medium`**: some non-production directories found but structure is partially flat, or only directory-name evidence without language-convention file confirmation
@@ -261,29 +271,39 @@ declared, even when the source grep found nothing:
 
 ```bash
 # Database drivers / ORMs across ecosystems → has_database = true
-grep -rEn "psycopg2|asyncpg|sqlalchemy|django|pg\"|mysql2?|mongoose|mongodb|\
+grep -rEin "psycopg2|asyncpg|sqlalchemy|django|pg\"|mysql2?|mongoose|mongodb|\
 redis|gorm|sqlx|sequelize|typeorm|prisma|knex|activerecord|hibernate|\
 sqlite3?|pymysql|mariadb" \
   {repo_path} --include="package.json" --include="requirements*.txt" \
   --include="pyproject.toml" --include="go.mod" --include="Gemfile" \
-  --include="pom.xml" --include="build.gradle" --include="Cargo.toml" \
+  --include="Pipfile" --include="pom.xml" --include="build.gradle" \
+  --include="build.gradle.kts" --include="Cargo.toml" \
   --include="composer.json" --exclude-dir="node_modules" | head -20
 
 # HTTP clients → has_external_http_calls = true
-grep -rEn "requests|httpx|aiohttp|axios|node-fetch|got|undici|resty|reqwest|\
+grep -rEin "requests|httpx|aiohttp|axios|node-fetch|got|undici|resty|reqwest|\
 guzzle|faraday|okhttp|apache-httpclient" \
   {repo_path} --include="package.json" --include="requirements*.txt" \
   --include="pyproject.toml" --include="go.mod" --include="Gemfile" \
-  --include="pom.xml" --include="Cargo.toml" --include="composer.json" \
+  --include="Pipfile" --include="pom.xml" --include="build.gradle" \
+  --include="build.gradle.kts" --include="Cargo.toml" --include="composer.json" \
   --exclude-dir="node_modules" | head -20
 
 # Serialization libs → has_deserialization = true
-grep -rEn "pickle|pyyaml|jackson|fastjson|marshal|cloudpickle|dill|\
+grep -rEin "pickle|pyyaml|jackson|fastjson|marshal|cloudpickle|dill|\
 xstream|kryo" \
   {repo_path} --include="package.json" --include="requirements*.txt" \
-  --include="pyproject.toml" --include="go.mod" --include="pom.xml" \
-  --include="Gemfile" --exclude-dir="node_modules" | head -20
+  --include="pyproject.toml" --include="Pipfile" --include="go.mod" \
+  --include="pom.xml" --include="build.gradle" --include="build.gradle.kts" \
+  --include="Gemfile" --include="composer.json" --exclude-dir="node_modules" | head -20
 ```
+
+These greps are **case-insensitive on purpose** (`-i`): manifests use the
+package's canonical casing (`Django==4.2`, `SQLAlchemy`, `PyYAML`, `Jackson`),
+and a case-sensitive miss here turns into a false "confident negative" that
+skips SQLi or deserialization checks. The patterns over-match a little (e.g.
+`got` inside another name); a false positive only costs a check that runs and
+finds nothing, which is the acceptable direction.
 
 If a manifest indicates the capability but the source grep did not, set the
 boolean `true` and add the signal name to `detection.low_confidence_signals` with
@@ -434,11 +454,16 @@ in any template file.
 
 `js_expression_frameworks` — list the detected frameworks, e.g. `["alpine", "vue", "react"]`.
 
-`is_skill_repo: true` — set when **all** of:
-- `has_skill_files: true`
-- AND no traditional source-code files exist (no `.go`, `.py`, `.ts`, `.js`,
-  `.java`, `.rb`, `.rs`, `.php`, `.cs` files outside of `node_modules`)
-- OR `.md` files constitute ≥60% of total non-config, non-hidden files
+`is_skill_repo: true` — set **only** when **both** hold:
+- `has_skill_files: true`, AND
+- no traditional source-code files exist (no `.go`, `.py`, `.ts`, `.js`,
+  `.java`, `.rb`, `.rs`, `.php`, `.cs` files outside of `node_modules`,
+  `vendor/`, and `.git/`).
+
+Any source file at all means `is_skill_repo: false` — the ratio of `.md` files
+to code is irrelevant. A docs-heavy code repo (or one padded with `.md` files)
+is still a code repo, and `is_skill_repo: true` skips Phases 3–5, so this is a
+negative that must be confident. When unsure, set `false`.
 
 `runtime_hints` is best-effort and used only by Phase 5 if it needs to synthesize
 a Dockerfile (when `--runtime` is set and the repo has no Dockerfile or

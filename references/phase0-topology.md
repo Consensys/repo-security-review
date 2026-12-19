@@ -50,8 +50,11 @@ For each repo in the `repos` list:
 2. Read all files from the table above that are present.
 3. Identify:
    - **Exposed ports** (internal, external-facing, or both)
-   - **Auth mechanism for inbound traffic** (jwt, api_key, mtls, basic, none, unknown)
-   - **Outbound calls to other services** — which services it calls and with what auth
+   - **Auth on inbound traffic** — `auth_inbound`: `presented | none | unknown`,
+     plus the free-text `auth_inbound_mechanism` (e.g. `jwt`, `api_key`,
+     `mtls`, `basic`) when `presented`
+   - **Outbound calls to other services** — which services it calls and with
+     what auth (same `auth` enum, plus optional `auth_mechanism`)
    - **Shared env var names** — vars present in multiple repos (e.g. `DATABASE_URL`,
      `JWT_SECRET`, `INTERNAL_API_KEY`, `REDIS_URL`)
    - **Entry points** — services that accept traffic from outside (Ingress, public ports)
@@ -60,12 +63,23 @@ For each repo in the `repos` list:
 
 For each outbound connection discovered:
 ```
-FROM service → TO service (mechanism: http|grpc|tcp|unknown) auth: (presented|none|unknown)
+FROM service → TO service (mechanism: http|grpc|tcp|unknown) auth: (none|presented|unknown) [auth_mechanism: free text]
 ```
 
-Flag connections where `auth: "none"` between internal services — these are
-**trust boundary gaps**: any service (or attacker) with network access can
-impersonate the caller.
+`auth` is always exactly one of three values:
+- `none` — evidence the caller sends no credential (or the callee requires none)
+- `presented` — the caller presents a credential; name it in the optional
+  free-text `auth_mechanism` field (`jwt`, `api_key`, `mtls`, `basic`, …).
+  Never put a mechanism name in `auth` itself.
+- `unknown` — the connection exists but its auth cannot be determined from
+  the files read
+
+Flag connections between internal services as **trust boundary gaps** — any
+service (or attacker) with network access can impersonate the caller:
+- `auth: "none"` → flag with `"confidence": "high"`
+- `auth: "unknown"` → also flag, with `"confidence": "low"` and an `issue`
+  stating that auth could not be determined. Unknown is not evidence of
+  safety; dropping it would hide exactly the connections least understood.
 
 ## Step 3: Assess Confidence
 
@@ -90,7 +104,8 @@ Write to `{output_dir}/service-topology.json`:
       "repo_path": "/absolute/path/to/api-gateway",
       "type": "entry_point",
       "exposed_ports": [8080],
-      "auth_inbound": "jwt",
+      "auth_inbound": "presented",
+      "auth_inbound_mechanism": "jwt",
       "outbound_connections": [
         {
           "to": "auth-service",
@@ -102,7 +117,8 @@ Write to `{output_dir}/service-topology.json`:
         {
           "to": "user-service",
           "mechanism": "grpc",
-          "auth": "jwt"
+          "auth": "presented",
+          "auth_mechanism": "jwt"
         }
       ]
     },
@@ -119,12 +135,14 @@ Write to `{output_dir}/service-topology.json`:
       "repo_path": "/absolute/path/to/user-service",
       "type": "internal",
       "exposed_ports": [50051],
-      "auth_inbound": "jwt",
+      "auth_inbound": "presented",
+      "auth_inbound_mechanism": "jwt",
       "outbound_connections": [
         {
           "to": "auth-service",
           "mechanism": "http",
-          "auth": "jwt"
+          "auth": "unknown",
+          "note": "AUTH_SERVICE_URL set in .env.example; no client code or mesh policy shows what credential is sent"
         }
       ]
     }
@@ -135,8 +153,18 @@ Write to `{output_dir}/service-topology.json`:
     {
       "from": "api-gateway",
       "to": "auth-service",
+      "auth": "none",
       "issue": "api-gateway calls auth-service with no auth — any service with network access can impersonate api-gateway",
-      "severity": "HIGH"
+      "severity": "HIGH",
+      "confidence": "high"
+    },
+    {
+      "from": "user-service",
+      "to": "auth-service",
+      "auth": "unknown",
+      "issue": "auth on user-service → auth-service could not be determined — treat as a possible blind-trust path until verified",
+      "severity": "MEDIUM",
+      "confidence": "low"
     }
   ],
   "topology_confidence": "high",

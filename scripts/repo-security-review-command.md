@@ -395,7 +395,7 @@ Phases skipped:   {list or "none"}
 Output:           {output_path if set, else "<repo>/.security-review/final-report.md"}
 PoC generation:   {enabled (--poc) / disabled (default)}
 Runtime PoC:      {enabled / disabled}
-Deep tier model:  {resolved Opus family model}
+Phase 2 model:    {resolved Phase 2 family — Opus by default, the --phase2-model choice if given; "n/a (Standard tier only)" in --vendor/--pr}
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 ```
 
@@ -409,7 +409,7 @@ Phases skipped:   {list or "none" — applies to each service's per-repo phases}
 Output:           {output_dir}
 PoC generation:   {enabled (--poc) / disabled (default)}
 Runtime PoC:      {enabled / disabled}
-Deep tier model:  {resolved Opus family model}
+Phase 2 model:    {resolved Phase 2 family — Opus by default, the --phase2-model choice if given; "n/a (Standard tier only)" in --vendor/--pr}
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 ```
 
@@ -550,7 +550,7 @@ Print completion banner:
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 ```
 
-Call `present_files` with `{output_dir}/final-report.md`.
+Point the user to `{output_dir}/final-report.md` (the printed path is the hand-off).
 
 **If `--output` was NOT provided:**
 
@@ -563,7 +563,7 @@ No copy is made. Print completion banner:
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 ```
 
-Call `present_files` with `{repo_path}/.security-review/final-report.md`.
+Point the user to `{repo_path}/.security-review/final-report.md` (the printed path is the hand-off).
 
 ### Multi-repo mode
 
@@ -593,4 +593,4 @@ Print completion banner:
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 ```
 
-Call `present_files` with `{output_dir}/system-report.md`.
+Point the user to `{output_dir}/system-report.md` (the printed path is the hand-off).
