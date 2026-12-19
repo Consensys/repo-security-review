@@ -160,27 +160,37 @@ grep -rn "multer\|multipart\|file_upload\|FileField\|upload\|FormData" \
   {repo_path} --include="*.py" --include="*.js" --include="*.ts" -l \
   --exclude-dir="node_modules" | head -10
 
-# --- AI Skill / Agent file detection ---
-# Structural check ONLY — always run, cheap, low false-positive rate. This is
-# what sets has_skill_files. Do NOT grep .md content for agent-instruction
-# *patterns* here (no "claude-opus"/"## Goal"/"subagent" scanning) — that
-# fires on ordinary AI-coding-assistant docs (CLAUDE.md, AGENTS.md) that are
-# near-universal in AI-assisted projects and are not themselves a security-
-# relevant skill/agent-instruction surface. See "Skill detection rules" below
-# for why this was narrowed and where the broader content search still runs.
+# --- AI skill / agent detection (structural + frontmatter) ---
+# Sets has_skill_files. Only *invocable* agent content counts: a skill, a
+# subagent definition, a slash command or a Claude Code plugin. Context files
+# that merely brief a coding assistant (AGENTS.md, CLAUDE.md, GEMINI.md,
+# .cursorrules, .cursor/rules/**, .github/copilot-instructions.md) never count,
+# and .md content is never grepped for "subagent"/model names/"## Goal".
+# See "Skill detection rules" below.
 
-find {repo_path} -maxdepth 6 \( \
-  -name "SKILL.md" \
-  -o -name "*.md" -path "*/.claude/commands/*" \
-\) -not -path "*/.git/*" -not -path "*/node_modules/*"
+# 1. Candidates. Vendored code and test fixtures are excluded.
+find {repo_path} -maxdepth 8 -type f \( \
+     -name "SKILL.md" \
+  -o -path "*/.claude/commands/*.md" \
+  -o -path "*/.claude/agents/*.md" \
+  -o -path "*/.claude-plugin/plugin.json" \
+\) -not -path "*/.git/*" -not -path "*/node_modules/*" -not -path "*/vendor/*" \
+   -not -path "*/.security-review/*" -not -path "*/fixtures/*" \
+   -not -path "*/__fixtures__/*" -not -path "*/testdata/*"
 
-# Count total non-config files and .md files to determine skill-repo ratio
-find {repo_path} -maxdepth 5 -type f \
-  -not -path "*/.git/*" -not -path "*/node_modules/*" \
-  -not -name "*.json" -not -name "*.lock" -not -name "*.yaml" -not -name "*.yml" | wc -l
+# 2. A SKILL.md or agent definition counts only if it opens with YAML
+#    frontmatter that has both name: and description: (the Agent Skills /
+#    subagent format). A doc that happens to be called SKILL.md does not.
+has_fm() {
+  awk '{sub(/\r$/,"")} NR==1{if($0!="---"){r=1;exit}; next} $0=="---"{c=1;exit}
+       /^name:[ \t]*[^ \t]/{n=1} /^description:[ \t]*[^ \t]/{d=1} NR>60{exit}
+       END{if(r||!c||!n||!d) exit 1}' "$1"
+}
+# usage: has_fm path/to/SKILL.md && echo genuine
 
-find {repo_path} -maxdepth 5 -type f -name "*.md" \
-  -not -path "*/.git/*" -not -path "*/node_modules/*" | wc -l
+# 3. For each plugin manifest found, the plugin root is the parent of
+#    .claude-plugin/. List its agents/*.md and commands/*.md (skills under it
+#    are already found by step 1).
 
 # --- Runtime hints (used by Phase 5 when synthesizing a Dockerfile) ---
 
@@ -406,45 +416,45 @@ this is the same object, just produced here now.
 > under `skill_detection_evidence` so the orchestrator and the user can verify
 > the detection was not triggered by planted markers.
 
-`has_skill_files: true` — set when **either** of these **structural**
-signals fires (narrow on purpose — see the note below):
-- A file named `SKILL.md` exists anywhere in the repo
-- `.md` files exist under `.claude/commands/`
+`has_skill_files: true` — set when **any** of these signals fires (each
+outside vendored code and test fixtures — `node_modules/`, `vendor/`,
+`fixtures/`, `__fixtures__/`, `testdata/`):
+- a `SKILL.md` whose frontmatter has `name:` and `description:` (`has_fm`);
+- a subagent definition under `.claude/agents/` (or a plugin's `agents/`)
+  whose frontmatter has `name:` and `description:`;
+- a slash command: any `.md` under `.claude/commands/` (or a plugin's
+  `commands/`) — commands often have no frontmatter, but they are prompts
+  teammates run with their own tools, so they count as they are;
+- a Claude Code plugin manifest, `.claude-plugin/plugin.json`.
 
-> **Do not** set this from content-pattern matching (grepping any `.md` file
-> for `subagent`, `claude-opus`, `thinking.*adaptive`, `## Goal`, etc.). That
-> broader search used to be part of this signal and it over-fired: an
-> ordinary `CLAUDE.md`/`AGENTS.md` written for an AI coding assistant — near-
-> universal in AI-assisted projects — routinely mentions model names or has a
-> `## Goal` heading without being an actual security-relevant skill/agent-
-> instruction surface. That false-positive rate is exactly why Phase 4b is no
-> longer auto-run on a mixed repo just because `has_skill_files` is true (see
-> SKILL.md → Argument Parsing Rules → `--skill-security`) — this field is now
-> a structural signal only, not an auto-run trigger, for a mixed repo.
+**Never a signal**: `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `.cursorrules`,
+`.cursor/rules/**`, `.github/copilot-instructions.md`, `.claude/settings*.json`,
+a `SKILL.md` without valid frontmatter, a `.claude-plugin/marketplace.json`
+on its own (a catalog that points at other repositories), and any text match
+inside `.md` content. These brief a coding assistant or merely mention
+agents; they are not an agent surface someone invokes. This is what lets
+Phase 4b run automatically on every repo type without firing on ordinary
+AI-assisted projects.
 
-`skill_files` — the candidate list Phase 4b will read if it runs. Built
-differently depending on why Phase 4b is running:
-- **`has_skill_files` (above) is true** (this repo has an actual `SKILL.md`
-  or `.claude/commands/`): list every `.md` file in the same directory tree
-  as the found `SKILL.md` (its sibling directories — `references/`,
-  `scripts/`, `commands/`, etc.) plus every `.md` under `.claude/commands/`,
-  up to 50 files. This is deliberately broader than the structural trigger
-  itself — once a repo is confirmed to genuinely be (or contain) a skill,
-  its substantive instruction content usually lives in files that don't
-  individually match the narrow trigger (e.g. `references/phase2-architecture.md`
-  in this very skill).
-- **`has_skill_files` is false but `--skill-security` was explicitly
-  passed** (the user is asking to check a mixed repo anyway): now run the
-  broader content-pattern search — grep every `.md` file for `subagent`,
-  `spawn.*agent`, `claude-fable`, `claude-sonnet`, `claude-opus`,
-  `thinking.*adaptive`, `## Goal` — and list every match, up to 50 files.
-  This search's higher false-positive rate is acceptable here because the
-  user explicitly opted in; it only affects which files Phase 4b reads, not
-  whether the whole phase runs.
-- **Neither condition holds**: `skill_files` stays `[]`.
+Record every candidate in `skill_detection_evidence` with its verdict, e.g.
+`"tools/review/SKILL.md: frontmatter name+description — counted"`,
+`"docs/SKILL.md: no frontmatter — not counted"`,
+`"test/fixtures/x/SKILL.md: test fixture — excluded"`.
+
+`skill_files` — the list Phase 4b reads, built only when `has_skill_files`
+is true (otherwise `[]`), up to 50 files, in this priority order:
+1. every counted `SKILL.md`, agent definition, command and `plugin.json`;
+2. every other `.md` under each counted `SKILL.md`'s own directory,
+   recursively (`references/`, `scripts/`, …) — a skill's substantive
+   instructions usually live there;
+3. a plugin root's `hooks/hooks.json` and `.mcp.json`, if present.
+A `SKILL.md` at the repository root of a mixed repo would make step 2 sweep
+the whole repo's docs: in that case take only `references/`, `commands/`,
+`agents/` and `prompts/` under the root. If the cap is hit, record
+`skill_files` in `detection.truncated_signals`.
 
 `skill_frameworks` — derive from content:
-- `"claude-code"` if `SKILL.md` is present or `.claude/commands/` exists
+- `"claude-code"` if a counted `SKILL.md`, agent, command or plugin exists
 - `"anthropic-sdk"` if `anthropic` or `@anthropic-ai` appears in any skill file
 - Leave empty `[]` when frameworks cannot be determined
 

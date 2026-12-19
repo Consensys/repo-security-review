@@ -33,18 +33,15 @@ tool output could hijack, redirect, or exfiltrate data from the agent pipeline.
 
 ## When this phase runs
 
-The orchestrator reads `tech-stack.json` after Phase 2 completes and decides:
-- **`is_skill_repo: true`** (this repo is entirely skill/agent-instruction
-  content) — auto-activated. `has_skill_files` is true by definition here, and
-  there's no other meaningful analysis to run instead.
-- **`is_skill_repo: false`, `has_skill_files: true`** (a mixed repo that also
-  contains a `SKILL.md`/`.claude/commands/`) — activated **only** when
-  `--skill-security` or `--vendor` was passed. `has_skill_files: true` alone
-  no longer auto-activates this phase on a mixed repo — see SKILL.md →
-  Argument Parsing Rules → `--skill-security` for why (ordinary AI-assisted-
-  coding docs like `CLAUDE.md`/`AGENTS.md` used to over-trigger this phase by
-  default).
-- Otherwise: does not run.
+The orchestrator reads `tech-stack.json` and runs this phase whenever
+`has_skill_files: true` — Phase 2a found a genuine skill (`SKILL.md` with
+`name`/`description` frontmatter), subagent definition, slash command or
+Claude Code plugin — unless `--skip skill-security` was passed:
+- **`is_skill_repo: true`** (only skill/agent content, no source code): runs
+  after Phase 2, in place of Phases 3–5.
+- **`is_skill_repo: false`** (a mixed repo): runs after Phase 4, before
+  Phase 5.
+Context files such as `AGENTS.md` or `CLAUDE.md` never make this phase run.
 
 ## Model Guidance
 

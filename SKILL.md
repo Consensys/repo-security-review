@@ -79,7 +79,6 @@ Parse these from `$ARGUMENTS` using the format:
 | `--vendor` | false | Vendor / open-source audit mode. Audits a third-party repo the company is considering adopting; audience is the internal security team, deliverable is an adoption risk judgment (not a fix-list for the vendor). Forces skip of `secrets`, `dependencies`, and `poc`; pins every phase to the resolved Standard tier model (never Opus); and switches Phase 6 to the vendor report format. See [Vendor Mode](#vendor-mode---vendor) below. |
 | `--pr` | none | PR Review mode. `--pr <base>...<head>` (or `--pr <base>` shorthand for `<base>...HEAD`) reviews only a pull request's diff instead of the whole repository — replaces the 6/7-phase pipeline with `references/pr-review.md`, pins to the resolved Standard tier model, and writes `pr-report.md` instead of `final-report.md`. Mutually exclusive with `--repos` and `--vendor`. See [PR Review Mode](#pr-review-mode---pr) below. |
 | `--context` | none | Opt-in deployment context the code cannot reveal. Forms: `--context` (asks two questions: where the app will be reachable — `local`, `public` or `public_authenticated` — and whether a deployed instance exists, whose URL triggers one live, passive HTTP check plus cheap TLS/header posture checks and, if inconclusive, an automatic headless-browser recheck, behind a confirmation prompt); `--context saved.json` (load a saved `context.json`, no questions); `--context adr.md threat-model.md` (attach design documents — the team's ADRs or its own threat model — read as context, never as evidence; `.md`/`.txt`/`.adoc`/`.rst`, up to five; text files `@`-attached to the command count too). The forms combine. Writes `context.json`. `local` softens severity by −2 tiers for findings with a genuine network entry point; `public_authenticated` enables the authentication boundary gate only when no live check ran and Phase 2 finds protected routes in the code; Phase 2 overrides either claim the code contradicts. With `--yes`, supply a `.json` and/or documents (documents alone default to `public`, no URL). In `--pr` mode only a saved file's `exposure` applies. The skill does not generate a threat model. Replaces the old `--local` flag. See [`--context`](#--context-deployment-context) below. |
-| `--skill-security` | false | Opt-in: run Phase 4b (LLM/AI skill security) on a **mixed repo** (`is_skill_repo: false`) even though Phase 2a detected skill/agent-instruction files (`has_skill_files: true`). Without this flag, a mixed repo never runs Phase 4b by default in the **default report mode** — `has_skill_files: true` alone is a structural signal, not an auto-run trigger, for mixed repos. Redundant (already going to run) on a **pure skill repo** (`is_skill_repo: true` — skill/agent instruction files and no source code at all — use `--skip skill-security` to suppress it there instead) and in **Vendor mode** (`--vendor` already auto-runs Phase 4b on `has_skill_files: true` regardless of `is_skill_repo`, since assessing a vendor's AI-tooling risk is the point of that mode — see Vendor Mode below). No effect in PR mode (Phase 4b never runs there). |
 | `--yes` | false | Non-interactive mode. Auto-confirms all user-facing prompts: the `--output` copy confirmation, the Docker runtime gate (`--runtime`, plus its automatic headless-browser line when applicable), the deployment-verification gate (the live check from `--context`'s URL, plus its automatic browser-escalation prompt when applicable), and the pure-skill-repo auto-skip cascade. Path-validation safety checks (rejecting sensitive `--output` destinations) are never bypassed. Use in CI or scripted runs. |
 | `--cost` | false | Write a paste-friendly cost report to `{repo_path}/.security-review/cost-report.md` recording each phase's (and named subphase's) duration and estimated token consumption. Scoped strictly to time/tokens — no file-read tables, coverage, greps, or checks-run detail. Independent of report mode. Renamed from `--debug`. See [Cost Report](#cost-report---cost) below. |
 | `--phase2-model` | `opus` | Choose the model family for Phase 2 (architecture analysis, the only Deep-tier phase): `opus` (default), `sonnet`, `haiku`, `fable` or `mythos`. A family alias, never a version — whichever snapshot the account provides for that family is used and recorded in `run-metadata.json`. An explicit choice is honored exactly: if that family is unavailable (including an alias the session's subagent dispatch does not offer) the run aborts rather than silently substituting another; omit the flag to get the default Opus → Sonnet fallback. `fable` and `mythos` are used **only** when you pick them — never in a default or fallback chain. `haiku` and `fable` print a one-line notice. No effect in `--vendor` or `--pr` mode (no Deep tier there; a one-line notice is printed). Exact model IDs are not accepted. See [Model Configuration](#model-configuration). |
@@ -115,9 +114,7 @@ Exception: if `--yes` is set and no repo path is provided, abort with a clear er
   line used to say the opposite (`--poc` implied) before the two flags were
   decoupled — see `phase5-validate-and-poc.md` → "Exploit Construction vs.
   Dynamic Verification" for the current, authoritative behavior.
-- `--skip skill-security` together with `--skill-security` (either repo type) →
-  the skip wins; Phase 4b does not run. An explicit skip always overrides an
-  opt-in request for the same phase.
+- `--skill-security` (removed) → not an error: Phase 4b now runs automatically whenever Phase 2a detects a genuine skill, agent, command or plugin. If it is passed, print `ℹ️ --skill-security is no longer needed — Phase 4b runs automatically when a genuine skill, agent, command or plugin is detected.` and continue.
 
 **Skip aliases in PR mode (`--pr`)** reinterpret the same names against
 `references/pr-review.md`'s steps, not the numbered phases: `secrets` → Step
@@ -319,7 +316,7 @@ resolved to on the day of the run.
   "phase2_model":  "opus",
   "phase3_model":  "sonnet",
   "phase4_model":  "sonnet",
-  "phase4b_model": "sonnet (only present when Phase 4b actually ran — is_skill_repo: true, or a mixed repo with --skill-security passed)",
+  "phase4b_model": "sonnet (only present when Phase 4b actually ran — has_skill_files: true and not skipped)",
   "phase5_model":  "sonnet",
   "phase6_model":  "sonnet",
   "phase7_model":  "sonnet (only present in multi-repo mode)",
@@ -893,12 +890,9 @@ When `--vendor` is set:
 Phases that still run: **Phase 2a** (tech-stack detection — still needed to
 gate Phase 4/4b/5), **Phase 2** (architecture — still produces the
 `project_overview` used for the "What This Tool Does" summary), **Phase 4**
-(OWASP / API Top 10), **Phase 4b** (LLM / AI security — auto-runs whenever
-`has_skill_files: true`, regardless of `is_skill_repo`; unlike the default
-mode's mixed-repo opt-in gate (`--skill-security`), Vendor mode does not
-require it — assessing a vendor's AI/agent tooling for LLM Top 10 issues is
-exactly the point of an adoption audit, so it stays on by default here. Use
-`--skip skill-security` to suppress it if not wanted), **Phase 5** (validation
+(OWASP / API Top 10), **Phase 4b** (LLM / AI security — runs whenever
+`has_skill_files: true`, same as the default mode; use `--skip
+skill-security` to suppress it), **Phase 5** (validation
 only), and **Phase 6** (vendor report). The skill-repo auto-skip cascade still
 applies.
 
@@ -1111,14 +1105,15 @@ Phase 4  → Code-Level OWASP Analysis    [skippable: --skip owasp]
 Phase 4b → LLM / AI Skill Security      [conditional — see below]
            └─ Reads skill_files list from tech-stack.json
            └─ Checks against OWASP LLM Top 10 (LLM01/02/05/06/07/08)
-           └─ Pure skill repos (is_skill_repo: true): auto-activated, runs
-              after Phase 2 (3, 4, 5 auto-skipped). Skippable: --skip skill-security.
-           └─ Mixed repos (is_skill_repo: false): opt-in only — runs after
-              Phase 4, before Phase 5, ONLY when --skill-security is passed.
-              has_skill_files: true alone does not trigger it here — that's
-              a structural signal (skill/agent-instruction files exist), not
-              an auto-run condition, for a repo whose primary content isn't
-              those files.
+           └─ Runs automatically whenever has_skill_files: true — Phase 2a
+              found a genuine skill (SKILL.md with name/description
+              frontmatter), subagent definition, slash command or Claude Code
+              plugin. Context files (AGENTS.md, CLAUDE.md, .cursorrules, …)
+              never trigger it. Skippable: --skip skill-security.
+           └─ Pure skill repos (is_skill_repo: true): runs after Phase 2
+              (3, 4, 5 auto-skipped after confirmation).
+           └─ Mixed repos (is_skill_repo: false): runs after Phase 4, before
+              Phase 5.
 Phase 5  → Validation (+ optional PoC)  [skippable: --skip validation]
            └─ Validates each Phase 4 finding independently. Also merges in any
               standalone Phase 2 (architecture) finding Phase 4 didn't already
@@ -1170,22 +1165,13 @@ if is_skill_repo: true:
   still a pure skill repo.
 
 if has_skill_files: true AND is_skill_repo: false:
-  Do not skip any phases. This is a mixed repo — has_skill_files here just
-  means Phase 2a found a SKILL.md or .claude/commands/ alongside real
-  application code; it is not itself a reason to run Phase 4b by default.
-
-  If --vendor was passed: run Phase 4b after Phase 4 unconditionally —
-    Vendor mode auto-runs it regardless of --skill-security (see Vendor Mode).
-  Else if --skill-security was passed:
-    Run Phase 4b after Phase 4.
-    Print: "ℹ️  Skill files detected and --skill-security passed — Phase 4b
-            (LLM security) will run after Phase 4."
-  Otherwise:
-    Do not run Phase 4b.
-    Print: "ℹ️  Skill/agent-instruction files detected ({N} files) but
-            --skill-security was not passed — Phase 4b skipped by default.
-            Pass --skill-security to run the OWASP LLM Top 10 analysis on
-            these files."
+  Do not skip any phases. This is a mixed repo: application code plus a
+  genuine skill, agent, command or plugin (see phase2a-tech-stack.md → Skill
+  detection rules — context files such as AGENTS.md/CLAUDE.md never count).
+  Unless `skill-security` is skipped, run Phase 4b after Phase 4 and print:
+  "ℹ️  Skill content detected ({N} files, e.g. {first evidence path}) —
+          Phase 4b (LLM security) will run after Phase 4.
+          Use --skip skill-security to suppress it."
 ```
 
 ### Multi-repo mode (`--repos` flag)
@@ -1286,10 +1272,7 @@ from having the validator's full reasoning in context while it's still fresh.
      token section to the cost report,
      `is_multi_repo` for Phase 5 — true when `--repos` is set; controls
      whether standalone Phase 2 findings validate locally or defer to Phase 7,
-     see Phase Execution Order → Multi-repo mode; `--skill-security` and
-     `--vendor` for Phase 2a — decide whether Phase 2a runs the broader
-     content-pattern search when building `skill_files` for a mixed repo, see
-     `phase2a-tech-stack.md` → Skill detection rules)
+     see Phase Execution Order → Multi-repo mode)
 
 3. **The orchestrator's only job** is sequencing, path management, and
    printing progress summaries. It must not accumulate findings across phases.
@@ -1320,7 +1303,7 @@ Read the agent instructions for each phase from `references/` before spawning:
 | 2 | `references/phase2-architecture.md` | always (full pipeline) |
 | 3 + 3b | `references/phase3-dependencies.md` | always (full pipeline) |
 | 4 | `references/phase4-owasp.md` | always (full pipeline) |
-| 4b (LLM Security) | `references/phase-llm-security.md` | when `is_skill_repo: true`, or a mixed repo (`is_skill_repo: false`) with `has_skill_files: true` AND (`--skill-security` or `--vendor`) |
+| 4b (LLM Security) | `references/phase-llm-security.md` | when `has_skill_files: true` (pure skill repo or mixed repo), unless `--skip skill-security` |
 | 5 (Validation + PoC) | `references/phase5-validate-and-poc.md` | always (full pipeline) — also reused by PR mode's Step 6 (validation only, no PoC) |
 | 6 (Report) | `references/phase6-report.md` | always (full pipeline) — also reused by PR mode's Step 7 for the PR Review Report format |
 | 7 (Synthesis) | `references/phase7-synthesis.md` | multi-repo only |
@@ -1344,8 +1327,7 @@ Each phase writes its findings to a working directory inside the repo:
 ├── phase3-cves.json
 ├── phase3b-reachability.json
 ├── phase4-owasp.json         ← always single-pass (multi-pass removed 2026-09-14 — round 2 was dry in every real run checked)
-├── phase-llm-security.json   ← only if Phase 4b ran (is_skill_repo: true, or
-│                                mixed repo with --skill-security/--vendor)
+├── phase-llm-security.json   ← only if Phase 4b ran (has_skill_files: true)
 ├── phase5-validated.json
 ├── phase5-pocs.json           ← only if --poc was passed
 ├── pocs/                     ← only if --poc was passed; individual PoC scripts

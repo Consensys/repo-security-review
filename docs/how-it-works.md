@@ -183,7 +183,7 @@ Phase 4 looks for OWASP Top 10 and, for API projects, OWASP API Top 10 issues. I
 
 Two finalization steps address recall and trust in negatives. The **sibling-family sweep** takes every confirmed sink and greps the same pattern across the whole family of files that share its directory or naming convention, since a vulnerable idiom in one handler usually recurs in its siblings. And a class-level **confident negative**, "no SSRF here", may be recorded only when the files examined cover the family breadth the claim needs; otherwise the negative is reported as unverified.
 
-When a repository is itself a skill, agent or prompt collection, Phase 4b replaces code analysis with an analysis of instruction files against the OWASP LLM Top 10. It runs automatically on pure skill repositories, on request (`--skill-security`) for mixed ones, and by default in vendor mode.
+When a repository is itself a skill, agent or prompt collection, Phase 4b replaces code analysis with an analysis of instruction files against the OWASP LLM Top 10. It runs automatically whenever Phase 2a finds a genuine skill, subagent definition, slash command or Claude Code plugin — in a pure skill repository or alongside application code. Files that only brief a coding assistant, such as `AGENTS.md` or `CLAUDE.md`, do not trigger it.
 
 ### Validation: the judgment layer
 
