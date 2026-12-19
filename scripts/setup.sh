@@ -31,7 +31,6 @@ GRYPE_VERSION="0.122.1"
 JQ_VERSION="1.8.2"
 SEMGREP_VERSION="1.188.0"
 PIP_AUDIT_VERSION="2.10.1"
-POETRY_VERSION="2.5.3"
 
 # Where release-binary downloads are installed (no sudo needed).
 INSTALL_DIR="${INSTALL_DIR:-$HOME/.local/bin}"
@@ -207,17 +206,6 @@ install_grype() {
   fi
 }
 
-install_poetry() {
-  echo "Installing poetry (Python poetry.lock support)..."
-  if command -v brew &>/dev/null; then
-    brew install poetry
-  elif command -v pip3 &>/dev/null; then
-    pip3 install "poetry==${POETRY_VERSION}" --break-system-packages 2>/dev/null || pip3 install "poetry==${POETRY_VERSION}"
-  else
-    echo "Please install poetry manually: https://python-poetry.org/docs/#installation"
-    return 1
-  fi
-}
 
 # Core tools — failures are recorded but do not abort the script
 if command -v gitleaks &>/dev/null; then
@@ -261,13 +249,6 @@ else
   try_install grype install_grype
 fi
 
-# poetry — Python poetry.lock export (Phase 3); only needed for repos using poetry
-if command -v poetry &>/dev/null; then
-  echo "✅ poetry: $(poetry --version)"
-else
-  echo "ℹ️  poetry not found — poetry.lock CVE scanning will be skipped (requirements.txt still works)"
-  try_install poetry install_poetry
-fi
 
 # Semgrep rule cache — download registry packs so scans don't depend on registry availability
 # NOTE: rule packs are fetched live from the Semgrep registry and are NOT pinned or
@@ -376,7 +357,6 @@ if [ ${#FAILED[@]} -gt 0 ]; then
       pip-audit)   echo "   • pip-audit:   pip3 install pip-audit" ;;
       jq)          echo "   • jq:          https://jqlang.github.io/jq/download/ or: apt install jq" ;;
       grype)       echo "   • grype:       https://github.com/anchore/grype#installation" ;;
-      poetry)      echo "   • poetry:      https://python-poetry.org/docs/#installation" ;;
     esac
   done
   echo "   Phases that depend on missing tools will run in degraded mode."

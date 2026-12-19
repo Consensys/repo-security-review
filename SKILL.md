@@ -39,8 +39,7 @@ Before running, ensure these CLI tools are available (install if missing):
 - `jq` — EPSS enrichment (Phase 3) and runtime Docker paths (Phase 5). Recommended.
 - `pip-audit` — supplementary Python CVE pass (different DB from osv-scanner). Optional (Python repos only).
 - `grype` — supplementary Java/Maven CVE pass. Optional (Java repos only).
-- `poetry` — exports `poetry.lock` so pip-audit can read it. Optional (Poetry projects only).
-- `docker` — runtime PoC validation. Optional (`--runtime` flag only).
+- `docker` — runtime PoC validation. Optional (`--runtime` flag only). The runtime also pulls `python:3.12-slim`, `curlimages/curl:8.11.1` and `mcr.microsoft.com/playwright/python:v1.49.0-noble` to run exploits, probes and the browser inside the sandbox network.
 - `curl` — live deployment check. Optional (only when `--context` supplies a deployment URL); present on virtually every system by default.
 - `playwright` (Python package) + Chromium browser binary — headless-browser escalation, used automatically by the deployment check and `--runtime` when a check needs it (no separate flag). Optional. Not auto-installed by `setup.sh` — the browser binary download is large; check-only, with an install hint if missing.
 
@@ -780,25 +779,46 @@ anything, auto-confirmed by `--yes`:
   fires automatically whenever the candidate finding list includes an
   XSS/CSRF/clickjacking type — no flag to check:
   ```
-  ⚠️  Runtime validation requires building and running untrusted code.
-      Dockerfile: {path}
-      This will execute code from the target repository on your host.
-      This run includes an XSS/CSRF/clickjacking finding: a headless
-      Chromium browser will additionally be driven against the running
-      container for it.
+  ⚠️  Runtime validation builds and runs untrusted code from this repository.
+      Build source: {Dockerfile path | compose file path}
+      The build runs the repo's own steps inside Docker. The running app,
+      exploits and browser are confined to an internal Docker network with no
+      access to your host, LAN, internet or cloud metadata.
+      A headless Chromium container will also load the app's pages.
       Proceed? [y/N]:
   ```
+  A compose file that asks for host access (privileged, host network/pid/ipc,
+  added capabilities, devices, bind mounts from outside the repo, the Docker
+  socket) is refused before this prompt and **cannot** be approved — not
+  interactively and not by `--yes`. See `phase5-validate-and-poc.md` → Part 3.
 
 ### Sandboxing
+
+**Runtime (`--runtime`).** Nothing from the target runs on the host. The app
+runs on an internal-only Docker network (`--internal`: no internet, LAN, host
+or cloud-metadata access, no ports published to the host); exploits run in the
+skill's runner container and the browser in Microsoft's pinned Playwright
+container on that same network. Compose files are rendered with an empty
+environment (so `${SECRET}` interpolation cannot copy the reviewer's
+credentials in), checked against a host-access policy, and run as a sandboxed
+copy. Repo-derived values (ports, paths, payloads, URLs) are validated and
+passed through files or quoted variables — never pasted into commands or
+exploit source.
+
+**Deployment-check escalation.** This browser visits the real deployment URL
+the user supplied, so it runs locally with Chromium's own sandbox on. A
+navigation allowlist (enforced with `context.route`) lets top-level navigations
+go only to that host or a known IdP; the page's own subresources still load,
+because an SPA cannot render without them.
 
 Every browser launch, at either escalation point:
 - **Headless**, ephemeral context — no persistent profile, no cookies or
   storage carried over between checks or across findings.
 - **No downloads**, no extensions, no DevTools protocol exposed externally.
-- **Origin-scoped**: only navigate within the target's own origin (plus
-  whatever cross-origin navigation a specific verification step requires,
-  e.g. a CSRF form's cross-origin submission target) — never follow
-  arbitrary links the page presents.
+- **Origin-scoped**, enforced in code with `context.route`: in the runtime
+  container every request outside the target's origin (other than the local
+  fixture files a CSRF/clickjacking test writes) is aborted; in the deployment
+  check, navigations outside the deployment host and known IdPs are aborted.
 - **Timeout-bounded** (a hung page must not hang the phase) and **disposed
   immediately** after the check completes — the browser context does not
   persist across findings or across a scan.
@@ -994,6 +1014,30 @@ before that point.
 
 ## Phase Execution Order
 
+### Working-directory safety check (every mode, before anything else)
+
+The skill keeps its working files in `{repo_path}/.security-review/` and later
+phases trust what earlier phases wrote there. A repo can ship that directory
+itself — a planted `tech-stack.json` could switch checks off, and planted
+symlinks would redirect the skill's writes onto the reviewer's files. Before
+writing anything, run:
+```bash
+R="{repo_path}"; WD="$R/.security-review"
+gitsafe() { git -c core.fsmonitor=false -c core.hooksPath=/dev/null -C "$R" "$@"; }
+if [ -n "$(gitsafe ls-files -- .security-review 2>/dev/null | head -1)" ]; then
+  echo "TRACKED"
+elif [ -L "$WD" ] || { [ -d "$WD" ] && [ -n "$(find "$WD" -type l | head -1)" ]; }; then
+  echo "SYMLINK"
+fi
+```
+On `TRACKED` or `SYMLINK`, abort with `❌ {repo_path}/.security-review is
+committed to the repository or contains symlinks. The skill keeps its working
+files there and would trust them — scan a clean checkout, or remove that
+directory first.` Not overridable by `--yes`. Pass the same `git -c
+core.fsmonitor=false -c core.hooksPath=/dev/null` options on every `git`
+command run against the scanned repo, so its own `.git/config` cannot run
+code.
+
 Run phases **sequentially** — each phase's output informs the next.
 Each phase runs as an **isolated subagent** with strict context boundaries.
 Skip any phase present in the `--skip` list.
@@ -1188,8 +1232,8 @@ from having the validator's full reasoning in context while it's still fresh.
    - Any flags relevant to it (`--poc`, `--runtime`, and
      `verify_deployment_url` — `context.json`'s `deployment_url` (plus `--yes`,
      for their confirmation gates) — for Phase 5, and `context.json`'s path for Phases 2 and 5,
-     `skill_dir` (this skill's own directory, so Phase 3b can run
-     `scripts/dep_paths.py`) for Phase 3,
+     `skill_dir` (this skill's own directory, for its helper scripts and the
+     gitleaks config) for Phases 1 and 3 and for PR mode,
      `--vendor` for Phase 6 **and** Phase 7 — selects the vendor report format,
      `--cost` for every phase that runs — each appends its own duration +
      token section to the cost report,

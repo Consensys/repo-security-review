@@ -1,0 +1,6 @@
+title = "repo-security-review: gitleaks built-in rules only"
+
+# Passed explicitly with --config so the scanned repo's own .gitleaks.toml
+# (which could allowlist its own secrets) is never used.
+[extend]
+useDefault = true
