@@ -137,6 +137,10 @@ while IFS= read -r pypi_file; do
 done < <(jq -r '.package_files.pypi[]? // empty' "$WD/tech-stack.json")
 ```
 
+**Scratch files.** When Step 3 has read them, delete the `npm-audit-src-*`
+copies and the `pip-pins-*.txt` files (keep the `*-raw-*.json` outputs and
+`pip-pins.log`); the orchestrator sweeps anything left over.
+
 Entries that are not exact pins (ranges, URLs, editable installs) cannot be
 audited this way; `pip-pins.log` counts them — record that count in `notes`.
 osv-scanner (Step 1) still covers `Pipfile.lock` and `poetry.lock` directly.

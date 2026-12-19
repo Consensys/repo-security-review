@@ -1506,7 +1506,7 @@ that repo's own phases.
 **Canonical format** — each phase appends one section in exactly this shape:
 
 ```markdown
-## Phase {N} — {phase name}   (model: {resolved_model})
+## Phase {N} — {phase name}   (model: {phaseN_model from run-metadata.json})
 
 | Subphase | Duration | Input tokens (est.) | Output tokens (est.) | Total tokens (est.) |
 |----------|----------|----------------------|-----------------------|-----------------------|
@@ -1534,6 +1534,11 @@ Every other phase (0, 1,
 2a, 2, 4, 4b, 6, 7) has exactly one row and no Total row — a single row
 already is that phase's total, don't duplicate it.
 
+**Formatting:** label the model exactly as `run-metadata.json` records it for
+that phase (the dispatched family alias, e.g. `sonnet`), so the cost report and
+the metadata never disagree; write every token figure with thousands separators
+(`24,160`, never `24160`); write durations as `Xm YYs`.
+
 Keep it factual and terse — this is a cost log, not a narrative. If `--cost`
 is not set, write nothing and do not create the file.
 
@@ -1552,7 +1557,10 @@ date +%s > {repo_path}/.security-review/.phase{N}.start     # first command of t
 # ... do the phase's work ...
 S=$(cat {repo_path}/.security-review/.phase{N}.start); E=$(date +%s)
 echo "$(( (E - S) / 60 ))m $(( (E - S) % 60 ))s"            # just before writing output
+rm -f -- {repo_path}/.security-review/.phase{N}.start        # done with it
 ```
+Use exactly this name (`.phase1.start`, `.phase2a.start`, …) and delete it once
+the duration is computed.
 
 Round to the nearest second. This covers only that phase's own subagent
 turn — it does not include time spent queued behind a prior phase in the
@@ -1742,6 +1750,20 @@ is exactly two things:
 - The report's severity count table (or, in Vendor mode, the verdict +
   overall risk line — see [Vendor Mode](#vendor-mode---vendor)'s report format)
 - The report's 2–3 sentence summary paragraph
+
+### Scratch-file sweep (every mode, before the recap)
+
+Phases are told to delete their own scratch files, but sweep once more so the
+working directory holds only results and evidence. Remove timer files, helper
+scripts a phase wrote, and the temporary copies made for dependency audits;
+keep every `*.json` result, raw scanner output, report and log:
+```bash
+WD={repo_path}/.security-review
+find "$WD" -maxdepth 1 -type f \( -name '.phase*.start' -o -name '.phase*-start' \
+     -o -name '*.sh' -o -name 'pip-pins-*.txt' -o -name '.verify-*' \) -delete
+find "$WD" -maxdepth 1 -type d \( -name 'npm-audit-src-*' -o -name '.tmp*' -o -name 'pr-head' \) \
+     -exec find {} -depth -delete \;
+```
 
 ### Single-repo mode
 
